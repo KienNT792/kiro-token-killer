@@ -5,7 +5,7 @@ const { launch, Collector } = require('./spawn');
 const { loadConfig, which } = require('./context');
 const { createTools } = require('./tools');
 const { plan } = require('./plan');
-const { saveOutput, readOutput, recordStats } = require('./store');
+const { saveOutput, readOutput, pruneOutputs, recordStats } = require('./store');
 const native = require('./native');
 
 // The last line tells the agent how to get what is missing.
@@ -19,7 +19,8 @@ function hint(id, { hidden = [], full = [] }, noiseRemoved) {
   return `[ktk: ${parts.join('; ')}]`;
 }
 
-// Builds the text shown to the agent. save(full, isTree) stores the output and returns its id or null.
+// Builds the text shown to the agent. save(lines, isTree, wantsRaw) stores only what the hint names
+// (lines is null when none are hidden) and returns the id or null.
 function compose(raw, code, filterName, args, save) {
   const plain = clean(raw).trim();
   if (!plain) return '';
@@ -31,7 +32,7 @@ function compose(raw, code, filterName, args, save) {
   const squash = (s) => s.replace(/\s+/g, '');
   const noiseRemoved = code !== 0 && squash(res.full.join('')) !== squash(plain) && !res.isTree;
   if (!res.truncated && !noiseRemoved) return res.text;
-  return `${res.text}\n${hint(save(res.full, res.isTree), res, noiseRemoved)}`;
+  return `${res.text}\n${hint(save(res.truncated ? res.full : null, res.isTree, noiseRemoved), res, noiseRemoved)}`;
 }
 
 // Resolves to { code, buffer }. Never rejects.
@@ -55,10 +56,11 @@ function execute(spec, ctx) {
 }
 
 async function run(name, args, ctx) {
+  pruneOutputs(ctx); // also when this command saves nothing
   if (['tree', 'dir', 'cat'].includes(name)) {
     const res = native[name](ctx.cwd, args);
     let { text } = res;
-    if (res.truncated) text += `\n${hint(saveOutput(ctx, null, res.full, true), res, false)}`;
+    if (res.truncated) text += `\n${hint(saveOutput(ctx, { lines: res.full, isTree: true, raw: null }), res, false)}`;
     if (text) process.stdout.write(`${text}\n`);
     recordStats(ctx, { t: Date.now(), cmd: name, rawBytes: res.rawBytes, outBytes: Buffer.byteLength(text) });
     return res.code;
@@ -67,7 +69,7 @@ async function run(name, args, ctx) {
   if (ctx.env.KTK_DISABLED === '1') spec.live = true;
   const { code, buffer } = await execute(spec, ctx);
   if (spec.live) return code;
-  const text = compose(buffer.toString('utf8'), code, spec.filter, spec.args, (full, isTree) => saveOutput(ctx, buffer, full, isTree));
+  const text = compose(buffer.toString('utf8'), code, spec.filter, spec.args, (lines, isTree, wantsRaw) => saveOutput(ctx, { lines, isTree, raw: wantsRaw ? buffer : null }));
   if (text) process.stdout.write(`${text}\n`);
   recordStats(ctx, { t: Date.now(), cmd: name, rawBytes: buffer.length, outBytes: Buffer.byteLength(text) });
   return code;
@@ -86,8 +88,9 @@ function show(args, ctx) {
   const rangeText = args[wantsRaw ? 2 : 1];
   if (args.length < 1 || args.length > (wantsRaw ? 3 : 2)) throw new Error(usage);
   const saved = readOutput(ctx, args[0], wantsRaw);
-  if (!saved) throw new Error(`no saved output "${args[0]}"${wantsRaw ? ' in raw form' : ''}; only the newest 20 are kept, run the command again`);
-  const lines = wantsRaw ? toLines(saved.text) : saved.text.split('\n');
+  if (!saved) throw new Error(`no saved output "${args[0]}"; outputs are deleted after 24 hours or 50 newer ones, run the command again`);
+  if (saved.text === null) throw new Error(`"${args[0]}" has no raw output; run the command with "ktk raw"`);
+  const lines = saved.isRaw ? toLines(saved.text) : saved.text.split('\n');
   const range = rangeText === undefined ? [1, lines.length] : native.parseRange(rangeText, lines.length);
   if (!range) throw new Error(usage);
   let text = native.page(lines, range, (from, to) => `ktk show ${args[0]} ${wantsRaw ? 'raw ' : ''}${from}-${to}`);

@@ -58,11 +58,13 @@ Rules for every task:
   - [x] 2.5 Implement `src/store.js`
     - **Files:** `src/store.js`, `test/store.test.js`
     - Copy the file exactly
-    - Test: after 25 calls of `saveOutput(ctx, Buffer.from('raw <n>'), ['line <n>', 'b'], false)` the folder `logs` holds 40 files, all ids are different and match `/^[a-z][a-z0-9]{3}$/`. `readOutput(ctx, id, false)` returns the lines, `readOutput(ctx, id, true)` returns the raw text, and `readOutput(ctx, '..', false)` returns `null`
+    - Test `saveOutput(ctx, { lines, isTree, raw })`: lines and raw create two files, lines only or raw only create one. `readOutput` returns them, returns `{ text: null }` for a missing raw output, and `null` for the id `..`
+    - Test: saving the same content twice gives the same id and one file
+    - Test the limits: after 53 different saves, 50 outputs are left. `pruneOutputs(ctx, now, maxBytes)` with a small `maxBytes` keeps at least the newest. With `now` 25 hours later it deletes all. A file `notes.md` in the folder `logs` is never deleted
     - Test: when `dataDir` is the path of an existing file, `saveOutput` returns `null` and `recordStats` does not throw
     - Test: `readStats` returns recorded entries and skips a line with the text `{bad`
     - **Done when:** `node --test test/store.test.js`
-    - _Requirements: 5.4, 5.6, 12.2, 12.6_
+    - _Requirements: 5.4, 5.6, 5.12, 5.13, 12.2, 12.6_
   - [x] 2.6 Implement `src/setup.js`
     - **Files:** `src/setup.js`, `test/setup.test.js`
     - Follow the design. Copy the steering text and the marked code exactly

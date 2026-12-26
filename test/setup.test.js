@@ -64,7 +64,7 @@ test('uninstall --all covers every recorded project and only known data files', 
   install(first, SCRIPT, { global: true }, () => {});
   fs.rmSync(gone.cwd, { recursive: true });
   fs.mkdirSync(path.join(first.dataDir, 'logs'));
-  fs.writeFileSync(path.join(first.dataDir, 'logs', '1-abcd.raw'), 'x');
+  fs.writeFileSync(path.join(first.dataDir, 'logs', '1-abcd-0123456789ab.raw'), 'x');
   fs.writeFileSync(path.join(first.dataDir, 'config.json'), '{}');
   const keep = path.join(first.dataDir, 'keep.txt');
   fs.writeFileSync(keep, 'x');

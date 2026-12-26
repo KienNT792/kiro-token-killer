@@ -1,6 +1,6 @@
 {
   "name": "kiro-token-killer",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Shortens command output before Kiro reads it",
   "private": true,
   "license": "UNLICENSED",

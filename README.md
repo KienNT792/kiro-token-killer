@@ -149,7 +149,15 @@ Search results print each file name once, above its matches. When lines are hidd
 [ktk: lines 201-640 of 640 hidden; show them: ktk show k7f3 201-640]
 ```
 
-`ktk show` prints at most 400 lines per call and does not run the original command again. The newest 20 outputs are kept. This applies to shell commands only. Results of Kiro's built-in search tools do not pass through `ktk`.
+`ktk show` prints at most 400 lines per call and does not run the original command again.
+
+Saved outputs are temporary:
+
+- `ktk` stores an output only when its last line names a `ktk show` command, and only the part that this command needs.
+- An output is deleted after 24 hours, when 50 newer ones exist, or when all outputs together exceed 50 MiB. Every tool command (such as `ktk mvn`) and `ktk show` clean up.
+- The same output is stored once. Clean-up needs one of these commands, so the last outputs stay on disk if you stop using `ktk`. `ktk uninstall --all` deletes them.
+
+This applies to shell commands only. Results of Kiro's built-in search tools do not pass through `ktk`.
 
 ## Troubleshooting
 

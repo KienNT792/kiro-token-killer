@@ -20,14 +20,22 @@ test('compose reports an unsaved log', () => {
 test('compose names the hidden range', () => {
   const raw = Array.from({ length: 700 }, (_, i) => `line ${i + 1}`).join('\n');
   const saved = [];
-  const out = compose(raw, 0, 'generic', [], (full, isTree) => { saved.push([full.length, Boolean(isTree)]); return 'k7f3'; });
+  const out = compose(raw, 0, 'generic', [], (lines, isTree, wantsRaw) => { saved.push([lines.length, Boolean(isTree), wantsRaw]); return 'k7f3'; });
   assert.match(out, /line 120\n… lines 121-620 hidden …\nline 621\n/);
   assert.ok(out.endsWith('\n[ktk: lines 121-620 of 700 hidden; show them: ktk show k7f3 121-620]'));
-  assert.deepStrictEqual(saved, [[700, false]]);
+  assert.deepStrictEqual(saved, [[700, false, false]]);
 });
 test('compose keeps the start of a long tree', () => {
   const raw = Array.from({ length: 300 }, (_, i) => `src/main/java/com/acme/p${i % 3}/Class${i}.java`).join('\n');
   const out = compose(raw, 0, 'paths', [], () => 'k7f3');
   assert.match(out, /^src\/main\/java\/com\/acme\/\n p0\/\n {2}Class0\.java\n/);
   assert.match(out, /\n… lines 201-304 hidden …\n\[ktk: 300 paths as a tree\]\n\[ktk: lines 201-304 of 304 hidden; show them: ktk show k7f3 201-304\]$/);
+});
+
+test('compose saves only what the last line names', () => {
+  const calls = [];
+  const save = (lines, isTree, wantsRaw) => { calls.push([lines && lines.length, wantsRaw]); return 'k7f3'; };
+  compose('PASS a\nboom\n', 1, 'jsTest', [], save);
+  compose('PASS a\nboom\n', 0, 'jsTest', [], save);
+  assert.deepStrictEqual(calls, [[null, true]]);
 });

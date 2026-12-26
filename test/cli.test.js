@@ -105,7 +105,7 @@ test('hidden lines can be shown later', () => {
   assert.strictEqual(rest[rest.length - 1], '[ktk: lines 201-233 of 233]');
   assert.strictEqual(rest.length, 36);
   assert.match(run(['show', 'zzzz']).stderr, /no saved output "zzzz"/);
-  assert.match(run(['show', id, 'raw']).stderr, /in raw form/);
+  assert.match(run(['show', id, 'raw']).stderr, /has no raw output/);
   assert.strictEqual(run(['show', id, '999']).status, 1);
 });
 

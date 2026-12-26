@@ -39,7 +39,7 @@ Kiro CLI, Claude Code, Git Bash syntax, macOS, Linux, pnpm, yarn, docker, kubect
 - **Tool**: One of `git`, `mvn`, `gradle`, `npm`, `ng`, `jest`, `vitest`, `tsc`, `eslint`, `prettier`, `pytest`, `mypy`, `ruff`, `pip`, `ls`, `tree`, `dir`, `cat`, `find`, `grep`, `findstr`, `rg`.
 - **Live mode**: The tool writes directly to the terminal. KTK does not capture or filter the output.
 - **Truncated**: Useful lines or characters were removed because of a size limit. Removing known noise is not truncation.
-- **Saved output**: The complete captured output and the complete filtered lines of one command, stored under an id of four characters.
+- **Saved output**: The filtered lines, the unfiltered output, or both, of one command, stored under an id of four characters.
 - **Vectors**: The file `test/vectors.json` with inputs and exact expected results.
 
 ## Requirements
@@ -107,12 +107,14 @@ Kiro CLI, Claude Code, Git Bash syntax, macOS, Linux, pnpm, yarn, docker, kubect
 3. IF a tool fails and produced output, THEN THE Runner SHALL print at least one line of that output.
 4. WHEN the output was Truncated, or the tool failed and the Filter removed text, THE Runner SHALL store a Saved output and print as last line how to show the missing part with `ktk show <id>`.
 5. WHEN a tool succeeds, produced output and the Filter removed all of it, THE Runner SHALL print `ok`.
-6. THE Runner SHALL keep the newest 20 Saved outputs and delete older ones.
+6. WHEN a tool command, `ktk show` or a save runs, THE Runner SHALL delete Saved outputs that are older than 24 hours, exceed the newest 50, or exceed 50 MiB in total. The newest Saved output SHALL stay regardless of its size.
 7. WHILE the captured output is larger than 20 MiB, THE Runner SHALL keep the first 10 MiB and at least the last 10 MiB.
 8. WHEN lines are hidden, THE output SHALL contain a marker with the first and last hidden line number at that position.
 9. WHEN `ktk show <id> <from>-<to>` runs, THE Runner SHALL print these lines, at most 400 per call, and name the command for the next lines.
 10. WHEN a shown range belongs to a tree, THE Runner SHALL first repeat the parent folders of its first line.
 11. WHEN `ktk show <id> raw` runs, THE Runner SHALL print the unfiltered output of a tool.
+12. THE Runner SHALL store the filtered lines only when some of them are hidden or cut, and the unfiltered output only when the last line names `ktk show <id> raw`.
+13. WHEN the same content is saved again, THE Runner SHALL keep one copy and its id.
 
 ### Requirement 6: Java builds
 
