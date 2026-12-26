@@ -82,6 +82,14 @@ test('failures with the same cause are printed once and all tests are named', ()
   assert.ok(out.split('\n').length < 25, out);
 });
 
+test('frames of the project stay, also when its package looks like a framework', () => {
+  const raw = [...noise(100, '[INFO] Running org.hibernate.search.Ok#Test'), '[ERROR] org.hibernate.search.IndexTest.adds -- Time elapsed: 0.1 s <<< FAILURE!', 'org.opentest4j.AssertionFailedError: expected: <1> but was: <2>',
+    '\tat org.junit.jupiter.api.Assertions.assertEquals(Assertions.java:1)', '\tat org.hibernate.Session.flush(Session.java:5)', '\tat org.hibernate.search.IndexTest.adds(IndexTest.java:21)', '[INFO] BUILD FAILURE'];
+  const out = compose(raw.join('\n'), 1, 'maven', ['test'], () => 'k7f3');
+  assert.match(out, /IndexTest\.java:21/);
+  assert.doesNotMatch(out, /Assertions\.java|Session\.java/);
+});
+
 test('failures at different places stay separate, the rest is listed', () => {
   const raw = [];
   for (let i = 0; i < 40; i++) raw.push(`[ERROR] com.acme.ATest.a${i} -- Time elapsed: 0.1 s <<< FAILURE!`, 'org.opentest4j.AssertionFailedError: expected: <1> but was: <2>', `\tat com.acme.ATest.a${i}(ATest.java:${i})`, '');

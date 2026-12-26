@@ -135,7 +135,7 @@ Kiro CLI, Claude Code, Git Bash syntax, macOS, Linux, pnpm, yarn, docker, kubect
 4. WHEN a Maven goal outside the lifecycle list runs, THE Filter SHALL only apply the general size limits.
 5. THE Filter SHALL produce exactly the result listed in the `filters` section of the Vectors for every listed input.
 6. WHEN Spring Boot prints `APPLICATION FAILED TO START`, THE Filter SHALL keep its description and action.
-7. THE Filter SHALL remove stack frames of the JDK, Spring, JUnit, Hibernate, Mockito, AssertJ, Tomcat, Maven and Gradle.
+7. THE Filter SHALL remove stack frames of the JDK, Spring, JUnit, Hibernate, Mockito, AssertJ, Tomcat, Maven and Gradle, but SHALL keep frames in the first three packages of the failed test.
 8. THE Filter for Gradle SHALL keep the output of build scripts and plugins, such as `println`, lint and Checkstyle messages.
 9. WHEN Gradle prints a failed test without its assertion message, THE Filter SHALL tell the agent to add `-i`.
 10. THE Runner SHALL make Maven, Gradle and Python print UTF-8, so that Vietnamese text stays readable on every JDK version.

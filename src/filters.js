@@ -3,7 +3,7 @@ const { toLines, clip, limit, finish } = require('./text');
 const { isNoise, paths } = require('./paths');
 
 // Stack frames that never point to the user's code.
-const FRAMEWORK = /^\s*(at (app\/\/|java\.base\/)?(org\.(junit|apache\.(maven|tomcat|catalina|coyote)|gradle|springframework|hibernate|mockito|assertj)|java\.|javax\.|jakarta\.|jdk\.|sun\.|com\.sun\.|worker\.org\.gradle)|\.\.\. \d+ (more|common frames omitted))/;
+const FRAMEWORK = /^\s*(at (app\/\/|java\.base\/)?(org\.(junit|apache\.(maven|tomcat|catalina|coyote)|gradle|springframework(?!\.samples)|hibernate|mockito|assertj)|java\.|javax\.|jakarta\.|jdk\.|sun\.|com\.sun\.|worker\.org\.gradle)|\.\.\. \d+ (more|common frames omitted))/;
 const LIFECYCLE = /^(clean|validate|compile|test-compile|test|integration-test|package|verify|install|deploy)$/;
 
 const DROP = {
@@ -165,6 +165,7 @@ function maven(raw, args) {
   const out = [];
   const warnings = new Set();
   let failure = null;
+  let project = ''; // start of a stack frame of the project's own code
   let trace = -1; // -1: outside a failure block, otherwise remaining lines to keep
   let reactor = false;
   let compilationSeen = false;
@@ -181,6 +182,9 @@ function maven(raw, args) {
     if (/<<< (FAILURE|ERROR)!/.test(l)) {
       const name = (/^\[ERROR\]\s+(?:Tests run:.*)?(\S*)/.exec(l) || [0, ''])[1];
       failure = { name, key: '', lines: [l] };
+      // Frames below the first three packages of the test belong to the project, even in "org.hibernate.search".
+      const own = /^((?:[a-z_]\w*\.){2,3})/.exec(name);
+      if (own) project = `at ${own[1]}`;
       out.push(failure);
       trace = 20;
       continue;
@@ -188,7 +192,7 @@ function maven(raw, args) {
     if (trace >= 0) {
       if (/^\[(INFO|WARNING|ERROR)\]/.test(l)) trace = -1; // fall through to the normal rules
       else {
-        if (l.trim() && !FRAMEWORK.test(l)) {
+        if (l.trim() && (!FRAMEWORK.test(l) || (project && l.trimStart().startsWith(project)))) {
           if (trace > 0) { failure.lines.push(l); trace--; }
           else if (/^Caused by: /.test(l)) failure.lines.push(l);
         }

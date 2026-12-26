@@ -25,7 +25,7 @@ module.exports = [
         edits: [[`${OWNER}/OwnerRepository.java`, 'Optional<Owner> findById(Integer id);', 'Optional<Owner> findById(Integer id);\n\n\tOptional<Owner> findByNickname(String nickname);']],
         facts: [/No property 'nickname' found for type 'Owner'/, /findByNickname/, /Failed to load ApplicationContext/] },
       { name: 'mvn wrong database script', run: 'mvn test -Dtest=ClinicServiceTests', junit: 'target/surefire-reports',
-        edits: [['src/main/resources/application.properties', '/schema.sql', '/schemas.sql']], facts: [/Tests run: \d+, Failures: \d+, Errors: \d+/, /Table .?OWNERS.? not found|No schema scripts found|schemas\.sql/i] },
+        edits: [['src/main/resources/application.properties', '/schema.sql', '/schemas.sql']], facts: [/Tests run: \d+, Failures: \d+, Errors: \d+/, /Table .VETS. not found/, /data\.sql/] },
       { name: 'mvn unknown dependency', run: 'mvn compile', edits: [['pom.xml', '<artifactId>spring-boot-starter-cache</artifactId>', '<artifactId>spring-boot-starter-cachex</artifactId>']],
         facts: [/spring-boot-starter-cachex/, /BUILD FAILURE|Non-resolvable|problems? w(as|ere) encountered/] },
       { name: 'mvn dependency:tree', run: 'mvn dependency:tree', facts: [/spring-boot-starter-data-jpa/, /hibernate-core/, /com\.h2database:h2/] },

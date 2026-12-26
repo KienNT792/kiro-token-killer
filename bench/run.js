@@ -16,7 +16,7 @@ const MODE = option('mode', 'filter');
 const ONLY = option('repo', '');
 const WORK = path.resolve(option('work', path.join(os.tmpdir(), 'ktk-bench')));
 const OUT = path.resolve(option('out', path.join(WORK, 'results')));
-const NOISE = /[\\/](node_modules|\.git|target|build|dist|\.gradle|\.angular|__pycache__|\.venv)[\\/]/;
+const NOISE = /(^|[\\/])(node_modules|\.git|target|build|dist|\.gradle|\.angular|__pycache__|\.venv)[\\/]/;
 
 const shell = (command, cwd, env) => {
   // Written to a file and not to a pipe: the Gradle daemon would keep a pipe open. 2>&1 keeps the order of both streams.
