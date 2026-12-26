@@ -24,6 +24,15 @@ test('tree', () => {
   assert.throws(() => tree(dir, ['missing']));
 });
 
+test('cat reads UTF-16 and removes a byte order mark', () => {
+  const root = tmp();
+  const text = 'đơn hàng\r\n';
+  fs.writeFileSync(path.join(root, 'le'), Buffer.from(`\uFEFF${text}`, 'utf16le'));
+  fs.writeFileSync(path.join(root, 'be'), Buffer.from(`\uFEFF${text}`, 'utf16le').swap16());
+  fs.writeFileSync(path.join(root, 'u8'), `\uFEFF${text}`);
+  for (const name of ['le', 'be', 'u8']) assert.strictEqual(cat(root, [name]).text, 'đơn hàng', name);
+});
+
 test('cat', () => {
   assert.strictEqual(cat(dir, ['src/a.js']).text, 'a\n\n\nb');
   assert.strictEqual(cat(dir, ['z.bin']).text, '[binary file, 3 bytes]');

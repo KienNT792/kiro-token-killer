@@ -6,7 +6,7 @@ const os = require('os');
 const path = require('path');
 const vectors = require('./vectors.json');
 const { createContext } = require('../src/context');
-const { majorVersion, versionIn, requiredJava, findJdks, javaEnv, findMaven } = require('../src/java');
+const { majorVersion, versionIn, requiredJava, findJdks, javaEnv, buildEnv, findMaven } = require('../src/java');
 
 const tmp = () => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ktk-')));
 const put = (file, text = '') => {
@@ -43,6 +43,12 @@ test('JDK selection', () => {
   ctx.env.JAVA_HOME = 'x';
   assert.deepStrictEqual(javaEnv(ctx, NO_CONFIG, 'gradle'), {});
   assert.deepStrictEqual(javaEnv(ctx, { ...NO_CONFIG, java: 17 }, 'gradle'), { JAVA_HOME: newer });
+});
+
+test('build tools print UTF-8 and keep user options', () => {
+  const ctx = createContext({ env: { MAVEN_OPTS: '-Xmx1g' }, home: tmp(), cwd: tmp() });
+  assert.match(buildEnv(ctx, NO_CONFIG, 'maven').MAVEN_OPTS, /-Dsun\.stdout\.encoding=UTF-8.* -Xmx1g$/);
+  assert.match(buildEnv(ctx, NO_CONFIG, 'gradle').GRADLE_OPTS, /-Dstdout\.encoding=UTF-8/);
 });
 
 test('Maven comes from the newest IntelliJ IDEA', () => {

@@ -14,43 +14,24 @@ import static org.assertj.core.api.Assertions.*; import static org.mockito.Mocki
 import org.junit.jupiter.api.*; import java.util.*;
 class BadTest {
  @Test void assertj(){ assertThat(List.of("a","b","c")).as("danh s\u00e1ch \u0111\u01a1n h\u00e0ng").containsExactly("a","c"); }
- @Test void mock(){ List<String> l=mock(); l.add("x"); verify(l).add("y"); }
+ @Test void mock(){ @SuppressWarnings("unchecked") List<String> l=mock(List.class); l.add("x"); verify(l).add("y"); }
  @Test void multi(){ Assertions.assertAll(()->Assertions.assertEquals(1,2),()->Assertions.assertTrue(false,"kh\u00f4ng \u0111\u00fang ti\u1ebfng Vi\u1ec7t")); }
  @Test void npe(){ String s=null; s.length(); }
  @Test void out(){ for(int i=0;i<5;i++) System.out.println("log line "+i); }
  @Disabled @Test void skip(){}
 }`);
 put('mvn1/src/test/java/com/acme/OkTest.java','package com.acme; class OkTest { @org.junit.jupiter.api.Test void ok(){} }');
-sh('mvn-test-fail','mvn1','mvn -B test');sh('mvn-test-fail-utf8','mvn1','mvn -B -q test',{MAVEN_OPTS:'-Dstdout.encoding=UTF-8 -Dsun.stdout.encoding=UTF-8 -Dstderr.encoding=UTF-8 -Dsun.stderr.encoding=UTF-8'});
-sh('mvn-one-ok','mvn1','mvn -B test -Dtest=OkTest');sh('mvn-no-test-match','mvn1','mvn -B test -Dtest=NopeTest');
-sh('mvn-package-skip','mvn1','mvn -B package -DskipTests');sh('mvn-bad-goal','mvn1','mvn -B install:nope install');sh('mvn-tree','mvn1','mvn -B dependency:tree');sh('mvn-X','mvn1','mvn -B -X compile');
-// 2 compile errors
-put('mvn2/pom.xml',pom('mvn2'));put('mvn2/src/main/java/A.java','import java.util.List;\nclass A {\n int x = "s";\n List<String> l = List.of(1,2);\n void f(){ g(); return 1; }\n /* \u0111\u01a1n h\u00e0ng */ @Deprecated void h(){ new Date(2020,1,1); }\n}\n');put('mvn2/src/main/java/B.java','class B { void m() { int a = 1 } }\n');sh('mvn-syntax','mvn2','mvn -B compile');
-put('mvn2/src/main/java/B.java','class B { }\n');sh('mvn-compile','mvn2','mvn -B compile');sh('mvn-compile-jdk8','mvn2','mvn -B compile -Dmaven.compiler.release=99');
-// 3 dependency and pom errors
-put('mvn3/pom.xml',pom('mvn3',`<dependencies>${dep('com.nope','nope','9','compile')}</dependencies>`));sh('mvn-dep-missing','mvn3','mvn -B compile');put('mvn4/pom.xml','<project><modelVersion>4.0.0</modelVersion><groupId>a</groupId></project>');sh('mvn-pom-bad','mvn4','mvn -B compile');
-put('mvn5/pom.xml','<project>');sh('mvn-pom-xml','mvn5','mvn -B compile');fs.mkdirSync(W+'\\empty',{recursive:true});sh('mvn-no-pom','empty','mvn -B test');
-// 4 spring boot context failure + web log, multi module
-const par='<parent><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-parent</artifactId><version>3.4.1</version></parent>';
-put('sb/pom.xml',pom('sb',`<dependencies><dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-web</artifactId></dependency>${dep('org.springframework.boot','spring-boot-starter-test')}</dependencies><build><plugins><plugin><groupId>org.springframework.boot</groupId><artifactId>spring-boot-maven-plugin</artifactId></plugin></plugins></build>`,par,'<java.version>17</java.version>'));
-put('sb/src/main/java/com/acme/App.java','package com.acme; import org.springframework.boot.*; import org.springframework.boot.autoconfigure.*; @SpringBootApplication public class App { public static void main(String[] a){ SpringApplication.run(App.class,a);} }');
-put('sb/src/main/java/com/acme/Svc.java','package com.acme; @org.springframework.stereotype.Service public class Svc { public Svc(Missing m){} } interface Missing {}');
-put('sb/src/main/java/com/acme/Ctl.java','package com.acme; import org.springframework.web.bind.annotation.*; @RestController class Ctl { @GetMapping("/x") String x(){ return "a"; } }');
-put('sb/src/test/java/com/acme/AppTest.java','package com.acme; @org.springframework.boot.test.context.SpringBootTest class AppTest { @org.junit.jupiter.api.Test void loads(){} }');
-sh('sb-context-fail','sb','mvn -B test');
-put('sb/src/main/java/com/acme/Svc.java','package com.acme; class Svc {}');
-put('sb/src/test/java/com/acme/CtlTest.java','package com.acme; import org.springframework.beans.factory.annotation.*; import org.springframework.boot.test.autoconfigure.web.servlet.*; import org.springframework.test.web.servlet.*; import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*; import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*; @WebMvcTest(Ctl.class) class CtlTest { @Autowired MockMvc m; @org.junit.jupiter.api.Test void x() throws Exception { m.perform(get("/x")).andExpect(status().isOk()).andExpect(content().string("b")); m.perform(get("/y")).andExpect(status().isOk()); } }');
-sh('sb-mockmvc-fail','sb','mvn -B test');sh('sb-verify-ok','sb','mvn -B verify -Dtest=AppTest');
-put('mm/pom.xml',pom('mm','<packaging>pom</packaging><modules><module>a</module><module>b</module><module>c</module></modules>'));const pp='<parent><groupId>com.acme</groupId><artifactId>mm</artifactId><version>1.0</version></parent>';for(const m of ['a','b','c'])put(`mm/${m}/pom.xml`,pom(m,'',pp));put('mm/b/src/main/java/B.java','class B { Foo f; }');sh('mm-fail','mm','mvn -B install');
-// checkstyle, enforcer
-put('cs/pom.xml',pom('cs','<build><plugins><plugin><artifactId>maven-checkstyle-plugin</artifactId><version>3.6.0</version><executions><execution><phase>validate</phase><goals><goal>check</goal></goals></execution></executions><configuration><violationSeverity>warning</violationSeverity><failsOnError>true</failsOnError><consoleOutput>true</consoleOutput></configuration></plugin></plugins></build>'));put('cs/src/main/java/A.java','class A { int X; void f(int a){ if(a==1) return; } }');sh('mvn-checkstyle','cs','mvn -B verify');
-// gradle
+
+const K='node '+path.join(__dirname,'..','bin','ktk.js')+' ';
+sh('mvn-test-fail','mvn1','mvn -B test');sh('K-mvn-test-fail','mvn1',K+'mvn test');sh('K-mvn-one-ok','mvn1',K+'mvn test -Dtest=OkTest');sh('K-mvn-nomatch','mvn1',K+'mvn test -Dtest=NopeTest');sh('K-mvn-package-skip','mvn1',K+'mvn package -DskipTests');
+const J8=process.env.JAVA_HOME_8_X64,J21=process.env.JAVA_HOME_21_X64;console.log('jdks',J8,J21);
+put('vn/pom.xml',pom('vn','','','<maven.compiler.source>8</maven.compiler.source><maven.compiler.target>8</maven.compiler.target><project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>'));put('vn/src/main/java/A.java','class A { \u0110\u01a1nH\u00e0ng x; }');
+sh('K-vn-17','vn',K+'mvn compile');fs.writeFileSync(W+'\\vn\\.ktk.json','{"java":8}');sh('raw-vn-8','vn','mvn -B compile',{JAVA_HOME:J8});sh('K-vn-8','vn',K+'mvn compile',{JAVA_HOME:J8});
 const g=(d,extra='')=>{put(d+'/settings.gradle',`rootProject.name='${d}'`);put(d+'/build.gradle',`plugins { id 'java' }\nrepositories { mavenCentral() }\ndependencies { testImplementation 'org.junit.jupiter:junit-jupiter:5.11.4'; testRuntimeOnly 'org.junit.platform:junit-platform-launcher' }\ntest { useJUnitPlatform() }\n${extra}`);};
-g('g1');put('g1/src/main/java/A.java','class A { int f(){ return 1; } }');put('g1/src/test/java/BadTest.java','import org.junit.jupiter.api.*; class BadTest { @Test void a(){ Assertions.assertEquals(1,2,"sai gi\u00e1 tr\u1ecb"); } @Test void b(){ new A().f(); String s=null; s.length(); } @Test void c(){} }');
-sh('gradle-test-fail','g1','gradle --console=plain test');sh('gradle-test-full','g1','gradle --console=plain test -i');sh('gradle-one','g1','gradle --console=plain test --tests "BadTest.c"');sh('gradle-nomatch','g1','gradle --console=plain test --tests "Nope"');sh('gradle-deps','g1','gradle --console=plain dependencies --configuration testRuntimeClasspath');sh('gradle-build-ok','g1','gradle --console=plain build -x test');
-put('g1/src/main/java/A.java','class A { int f(){ return "x"; } Foo y; }');sh('gradle-compile','g1','gradle --console=plain build');
-g('g2',"apply plugin: 'checkstyle'\ncheckstyle { maxWarnings = 0 }\ntask hello { doLast { println 'hello out' } }\nbuild.dependsOn hello");put('g2/src/main/java/A.java','class A { }');put('g2/config/checkstyle/checkstyle.xml','<?xml version="1.0"?><!DOCTYPE module PUBLIC "-//Checkstyle//DTD Checkstyle Configuration 1.3//EN" "https://checkstyle.org/dtds/configuration_1_3.dtd"><module name="Checker"><module name="TreeWalker"><module name="MissingJavadocType"><property name="scope" value="private"/></module></module></module>');sh('gradle-checkstyle','g2','gradle --console=plain check');sh('gradle-println','g2','gradle --console=plain hello classes');
-put('g3/build.gradle','plugins { id "java" \n foo {');sh('gradle-script-error','g3','gradle --console=plain build');sh('gradle-bad-task','g2','gradle --console=plain compilex');
-// git for windows
-const gi=c=>spawnSync('git',c,{cwd:W+'\\r',env:{...process.env,GIT_AUTHOR_NAME:'t',GIT_AUTHOR_EMAIL:'t@e',GIT_COMMITTER_NAME:'t',GIT_COMMITTER_EMAIL:'t@e'}});put('r/ti\u1ebfng Vi\u1ec7t.txt','a\r\nb\r\n');put('r/a b.txt','1\n');gi(['init','-b','main']);gi(['add','-A']);gi(['commit','-m','th\u00eam \u0111\u01a1n h\u00e0ng']);put('r/ti\u1ebfng Vi\u1ec7t.txt','a\r\nc\r\n');sh('git-vn-status','r','git status --porcelain=v1 --branch');sh('git-vn-diff','r','git diff');sh('git-vn-log','r','git log --stat');
-sh('py-vn','r','python -c "print(\'ti\\u1ebfng\')"');sh('findstr','r','findstr /s /n a *.txt');
+g('g1');put('g1/src/main/java/A.java','class A { \u0110\u01a1nH\u00e0ng x; }');sh('raw-gradle-vn','g1','gradle --console=plain build');sh('K-gradle-vn','g1',K+'gradle build');
+put('g1/src/main/java/A.java','class A { }');put('g1/src/test/java/BadTest.java','import org.junit.jupiter.api.*; class BadTest { @Test void a(){ Assertions.assertEquals(1,2,"sai gi\u00e1 tr\u1ecb"); } }');sh('K-gradle-test','g1',K+'gradle test');sh('K-gradle-test-i','g1',K+'gradle test -i');
+const gi=c=>spawnSync('git',c,{cwd:W+'\\r',env:{...process.env,GIT_AUTHOR_NAME:'t',GIT_AUTHOR_EMAIL:'t@e',GIT_COMMITTER_NAME:'t',GIT_COMMITTER_EMAIL:'t@e'}});put('r/ti\u1ebfng Vi\u1ec7t.txt','a\r\nb\r\n');gi(['init','-b','main']);gi(['add','-A']);gi(['commit','-m','th\u00eam']);
+gi(['checkout','-qb','x']);put('r/ti\u1ebfng Vi\u1ec7t.txt','a\r\nX\r\n');gi(['commit','-qam','x']);gi(['checkout','-q','main']);put('r/ti\u1ebfng Vi\u1ec7t.txt','a\r\nY\r\n');sh('K-git-status','r',K+'git status');sh('K-git-diff','r',K+'git diff');gi(['commit','-qam','y']);gi(['merge','x']);sh('K-git-conflict','r',K+'git status');sh('K-git-conflict-diff','r',K+'git diff');sh('K-git-show','r',K+'git show "HEAD:ti\u1ebfng Vi\u1ec7t.txt"');sh('K-cat','r',K+'cat "ti\u1ebfng Vi\u1ec7t.txt"');sh('K-grep','r',K+'grep -rn a .');
+sh('ng-new','.','npx -y @angular/cli@latest new app --defaults --skip-git --ssr=false');
+sh('K-ng-build','app',K+'ng build');sh('K-ng-test','app',K+'ng test --watch=false');put('app/src/app/app.ts',"import { Component } from '@angular/core';\n@Component({ selector: 'app-root', template: '{{ nope }}' })\nexport class App { x: number = 'a'; }\n");sh('K-ng-build-err','app',K+'ng build');sh('K-ng-test-err','app',K+'ng test --watch=false');
+put('py/test_a.py','def test_a():\n    print("ti\u1ebfng Vi\u1ec7t")\n    assert "\u0111\u01a1n" == "h\u00e0ng"\n');sh('pyi','py','python -m pip install -q pytest');sh('K-pytest','py',K+'pytest');

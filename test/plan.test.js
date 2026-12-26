@@ -10,7 +10,7 @@ const stubTools = (scripts = {}) => ({
   unix: (n) => `${T}${n}.exe`,
   maven: () => `${T}mvn.cmd`,
   mavenSettings: 'C:\\s.xml',
-  javaEnv: () => ({}),
+  buildEnv: () => ({}),
   npmScript: (n) => scripts[n] || '',
   nodeBin: (n) => `${T}${n}.cmd`,
   python: () => `${T}python.exe`,
@@ -24,4 +24,8 @@ for (const v of vectors.plan) {
     assert.deepStrictEqual(got, { env: {}, ...v.out });
   });
 }
+test('plan falls back to npx when the tool is not installed', () => {
+  const p = plan('tsc', ['--noEmit'], { ...stubTools(), nodeBin: () => null });
+  assert.deepStrictEqual([p.exe, p.args], ['C:\\t\\npx.exe', ['tsc', '--noEmit']]);
+});
 test('plan rejects unknown tools', () => assert.throws(() => plan('foo', [], stubTools()), /unsupported command/));
