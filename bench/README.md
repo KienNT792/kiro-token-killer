@@ -7,6 +7,8 @@ Fewer tokens in one output do not prove lower costs: an agent that misses someth
 | Offline | Does `ktk` keep everything an agent needs, and how much text does it remove? | Windows, no AI |
 | A/B in Kiro | Does `ktk` lower the credits per solved task? | Kiro IDE |
 
+Latest results: [RESULTS.md](RESULTS.md).
+
 ## Offline benchmark
 
 ```bat
