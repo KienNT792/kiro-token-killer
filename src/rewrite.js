@@ -92,6 +92,12 @@ const ELIGIBLE = {
   ls: (a) => !slash(a),
   tree: (a) => a.length === 0 || (a.length === 1 && /^[^-/]/.test(a[0]))
     || (a[0] === '-L' && /^\d+$/.test(a[1] || '') && (a.length === 2 || (a.length === 3 && /^[^-/]/.test(a[2])))),
+  dir: (a) => {
+    const names = a.filter((x) => !/^(\/(s|b|a|a:?-d))+$/i.test(x));
+    const switches = a.filter((x) => !names.includes(x)).join('').toLowerCase();
+    return /\/s/.test(switches) && /\/b/.test(switches) && names.length <= 1 && !names.some((n) => n.startsWith('/'));
+  },
+  findstr: (a) => some(a, /^(\/\w)*\/s(\/\w)*$/i),
   cat: (a) => a.length === 1 && /^[^-/]/.test(a[0]) && !/[*?]/.test(a[0]),
   find: (a) => !slash(a) && some(a, /^-(name|iname|type|path|maxdepth|mtime|size)$/)
     && !some(a, /^-(delete|exec|execdir|ok|okdir|fprint\w*|fls)$/),

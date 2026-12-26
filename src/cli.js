@@ -6,6 +6,7 @@ const HELP = `ktk - Kiro Token Killer
 
   ktk <tool> [args]          run a tool and shorten its output
   ktk raw <command> [args]   run a command without filtering
+  ktk show <id> [<from>-<to>]  show hidden lines of an earlier output, or "ktk show <id> raw"
   ktk rewrite "<command>"    show what the Kiro hook would run
   ktk install kiro           set up Kiro for this project
   ktk install -g kiro        set up Kiro for all projects of this user
@@ -21,7 +22,7 @@ install options: --deny (block instead of rewrite), --dry-run (write nothing)
 uninstall options: --dry-run (remove nothing)
 update options: --check (only show what is new), --refresh (only refresh every setup)
 
-tools: git mvn gradle npm ng jest vitest tsc eslint prettier pytest mypy ruff pip ls tree cat find grep rg
+tools: git mvn gradle npm ng jest vitest tsc eslint prettier pytest mypy ruff pip ls tree dir cat find grep findstr rg
 `;
 
 const readStdin = () => new Promise((resolve) => {
@@ -101,6 +102,7 @@ async function main(argv, ctx = createContext()) {
       case 'init': return setup('install', ['kiro', ...args], ctx);
       case 'install': case 'uninstall': return setup(cmd, args, ctx);
       case 'update': return update(args, ctx);
+      case 'show': return require('./run').show(args, ctx);
       case 'raw': return await require('./run').raw(args, ctx);
       default: return await require('./run').run(cmd, args, ctx);
     }

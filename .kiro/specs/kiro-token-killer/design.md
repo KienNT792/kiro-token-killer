@@ -36,7 +36,8 @@ flowchart LR
 | `package.json` | package definition | |
 | `bin/ktk.js` | process entry | `src/cli.js` |
 | `src/text.js` | text helpers | |
-| `src/filters.js` | all Filters | `text` |
+| `src/paths.js` | path lists as a tree | `text` |
+| `src/filters.js` | all Filters | `text`, `paths` |
 | `src/rewrite.js` | Rewriter | |
 | `src/spawn.js` | process start, output collector | |
 | `src/context.js` | context object, configuration, executable search | |
@@ -45,7 +46,7 @@ flowchart LR
 | `src/hook.js` | hook logic | `rewrite` |
 | `src/plan.js` | tool name and arguments to a run plan | `rewrite` |
 | `src/tools.js` | real executable lookup used by the plan | `context`, `java` |
-| `src/native.js` | `tree` and `cat` | `text`, `filters` |
+| `src/native.js` | `tree`, `dir` and `cat` | `text`, `paths` |
 | `src/setup.js` | `ktk install`, `ktk uninstall` | |
 | `src/update.js` | `ktk update` | |
 | `src/report.js` | `ktk doctor`, `ktk gain` | `context`, `java`, `store` |
@@ -63,7 +64,7 @@ Create no other source files. Load project modules with relative paths, for exam
 ```json
 {
   "name": "kiro-token-killer",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Shortens command output before Kiro reads it",
   "private": true,
   "license": "UNLICENSED",
@@ -86,9 +87,10 @@ require('../src/cli').main(process.argv.slice(2)).then((code) => { process.exitC
 
 ### src/text.js
 
-Exports: `clean`, `toLines`, `finish`. **Copy exactly:**
+**Copy exactly** as the complete file:
 
 ```js
+'use strict';
 const clean = (raw) => raw
   .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '') // ANSI escape sequences
   .replace(/\r\n/g, '\n')
@@ -96,10 +98,38 @@ const clean = (raw) => raw
 
 const toLines = (raw) => clean(raw).split('\n');
 
-// Limits line count and line width. Returns { text, truncated }.
+// Renders the lines whose keep flag is true. Each hidden run becomes one marker with its line numbers.
+// full holds every line, so that "ktk show <id> <from>-<to>" can print a hidden range later.
+function clip(full, keep, maxWidth) {
+  const out = [];
+  const hidden = [];
+  let cut = false; // a long line was shortened
+  for (let i = 0; i < full.length; i++) {
+    if (keep[i]) {
+      if (full[i].length > maxWidth) cut = true;
+      out.push(full[i].length > maxWidth ? `${full[i].slice(0, maxWidth)}…` : full[i]);
+      continue;
+    }
+    const from = i + 1;
+    while (i + 1 < full.length && !keep[i + 1]) i++;
+    hidden.push([from, i + 1]);
+    out.push(`… lines ${from}-${i + 1} hidden …`);
+  }
+  return { text: out.join('\n'), truncated: cut || hidden.length > 0, full, hidden };
+}
+
+// Turns off keep flags so that at most max lines stay: 60% from the start and 40% from the end.
+function limit(keep, max, headOnly = false) {
+  const kept = keep.flatMap((k, i) => (k ? [i] : []));
+  if (kept.length <= max) return keep;
+  const head = headOnly ? max : Math.ceil(max * 0.6);
+  const drop = new Set(kept.slice(head, kept.length - (max - head)));
+  return keep.map((k, i) => k && !drop.has(i));
+}
+
+// Limits line count and line width.
 // Unless verbatim is true, trailing spaces are removed and blank runs become one blank line.
 function finish(input, maxLines, maxWidth = 300, verbatim = false) {
-  let truncated = false;
   let lines = [...input];
   if (!verbatim) {
     lines = lines
@@ -107,33 +137,99 @@ function finish(input, maxLines, maxWidth = 300, verbatim = false) {
       .filter((l, i, all) => l !== '' || (i > 0 && all[i - 1] !== ''));
   }
   if (lines.length && lines[lines.length - 1] === '') lines.pop();
-  if (lines.length > maxLines) {
-    const head = Math.ceil(maxLines * 0.6);
-    const tail = maxLines - head;
-    const omitted = lines.length - maxLines;
-    lines = [...lines.slice(0, head), `… ${omitted} lines omitted …`, ...lines.slice(-tail)];
-    truncated = true;
-  }
-  lines = lines.map((l) => {
-    if (l.length <= maxWidth) return l;
-    truncated = true;
-    return `${l.slice(0, maxWidth)}…`;
-  });
-  return { text: lines.join('\n'), truncated };
+  return clip(lines, limit(lines.map(() => true), maxLines), maxWidth);
 }
+module.exports = { clean, toLines, clip, limit, finish };
+```
+
+### src/paths.js
+
+Used by `filters.js` and `native.js`. A tree is used because Java paths repeat long package folders in every line.
+
+**Copy exactly** as the complete file:
+
+```js
+'use strict';
+const { clip, limit } = require('./text');
+
+const NOISE_DIRS = ['node_modules', '.git', 'target', 'build', 'dist', '.gradle', '.angular', '__pycache__', '.venv'];
+const MAX_LINES = 200;
+
+const isNoise = (p) => p.split(/[\\/]/).some((part) => NOISE_DIRS.includes(part));
+
+// Prints each folder once and its content indented by one space.
+// A folder that only contains one folder shares its line: "src/main/java/com/acme/".
+function toTree(paths) {
+  const root = new Map();
+  for (const p of paths) {
+    const parts = p.split('/');
+    let node = root;
+    parts.forEach((part, i) => {
+      if (part === '' && i === parts.length - 1) return; // trailing slash of a folder
+      if (!node.has(part)) node.set(part, { children: new Map(), folder: false });
+      const entry = node.get(part);
+      if (i < parts.length - 1) entry.folder = true;
+      node = entry.children;
+    });
+  }
+  const out = [];
+  const walk = (node, level) => {
+    for (const [name, entry] of node) {
+      let label = name;
+      let { children, folder } = entry;
+      while (children.size === 1 && [...children.values()][0].folder) {
+        const [[next, only]] = children;
+        label += `/${next}`;
+        ({ children, folder } = only);
+      }
+      out.push(`${' '.repeat(level)}${label}${folder ? '/' : ''}`);
+      walk(children, level + 1);
+    }
+  };
+  walk(root, 0);
+  return out;
+}
+
+// Shows a list of paths, as a tree when that is shorter.
+function showPaths(list) {
+  const paths = list.map((p) => p.replace(/\\/g, '/').replace(/^\.\/(?=.)/, ''));
+  const tree = toTree([...paths].sort());
+  const isTree = paths.length > 3 && tree.join('\n').length < paths.join('\n').length * 0.9;
+  const full = isTree ? tree : paths;
+  // Only the start is kept, because the end of a tree is unclear without its parent folders.
+  const res = clip(full, limit(full.map(() => true), MAX_LINES, true), 500);
+  return { ...res, isTree, count: paths.length };
+}
+
+// Filter for commands that print one path per line.
+function paths(raw, args, toLines) {
+  const lines = toLines(raw).filter(Boolean);
+  const messages = lines.filter((l) => /^(find|grep|rg|git|fatal|error|warning|FINDSTR): /.test(l));
+  const all = lines.filter((l) => !messages.includes(l));
+  const kept = args.some(isNoise) ? all : all.filter((l) => !isNoise(l));
+  const res = showPaths(kept);
+  const notes = [...messages.slice(0, 10)];
+  if (res.isTree) notes.push(`[ktk: ${kept.length} paths as a tree]`);
+  if (kept.length < all.length) notes.push(`[ktk: ${all.length - kept.length} paths hidden in build or dependency folders]`);
+  return { ...res, text: [res.text, ...notes].filter(Boolean).join('\n') };
+}
+
+module.exports = { NOISE_DIRS, isNoise, toTree, showPaths, paths };
 ```
 
 ### src/filters.js
 
-Every Filter has the signature `(raw: string, args: string[]) => { text: string, truncated: boolean }`. Filters are pure functions. **Copy exactly** as the complete file:
+Every Filter has the signature `(raw: string, args: string[]) => { text, truncated, full, hidden }`. `full` holds all lines after noise removal. `hidden` holds the hidden ranges as `[from, to]`, counted from 1 in `full`. Filters are pure functions.
+
+**Copy exactly** as the complete file:
 
 ```js
 'use strict';
-const { toLines, finish } = require('./text');
+const { toLines, clip, limit, finish } = require('./text');
+const { isNoise, paths } = require('./paths');
 
 // Stack frames that never point to the user's code.
 const FRAMEWORK = /^\s*(at (app\/\/|java\.base\/)?(org\.(junit|apache\.(maven|tomcat|catalina|coyote)|gradle|springframework|hibernate|mockito|assertj)|java\.|javax\.|jakarta\.|jdk\.|sun\.|com\.sun\.|worker\.org\.gradle)|\.\.\. \d+ (more|common frames omitted))/;
-const NOISE_DIRS = ['node_modules', '.git', 'target', 'build', 'dist', '.gradle', '.angular', '__pycache__', '.venv'];
 const LIFECYCLE = /^(clean|validate|compile|test-compile|test|integration-test|package|verify|install|deploy)$/;
 
 const DROP = {
@@ -302,7 +398,7 @@ function gradle(raw, args) {
 
 function gitStatus(raw) {
   const all = toLines(raw).filter(Boolean);
-  if (all.length === 1 && all[0].startsWith('## ') && all[0] !== '## HEAD (no branch)') return { text: `${all[0]}\nclean`, truncated: false };
+  if (all.length === 1 && all[0].startsWith('## ') && all[0] !== '## HEAD (no branch)') return finish([all[0], 'clean'], 2);
   const res = finish(all, 60);
   if (all.some((l) => /^(UU|AA|DD|AU|UA|DU|UD) /.test(l) || l === '## HEAD (no branch)')) {
     res.text += '\n[ktk: conflict, rebase or detached HEAD; run "ktk raw git status" for details]';
@@ -320,68 +416,59 @@ function gitLog(raw, args) {
 const LOCK_FILE = /(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|poetry\.lock|uv\.lock)"?$/;
 
 function gitDiff(raw) {
-  const out = [];
-  let limit = Infinity; // no limit before the first file header
+  const full = [];
+  const keep = [];
+  let max = Infinity; // no limit before the first file header
   let count = 0;
-  let skipped = 0;
-  let dropped = false;
-  const flush = () => {
-    if (skipped > 0) { out.push(`… ${skipped} more lines in this file …`); dropped = true; }
-    skipped = 0;
-  };
   for (const l of toLines(raw)) {
-    if (/^diff --(git|cc|combined) /.test(l)) { flush(); count = 0; limit = LOCK_FILE.test(l) ? 10 : 150; out.push(l); continue; }
-    if (limit !== Infinity && /^(index |similarity |dissimilarity )/.test(l)) continue;
-    count++;
-    if (count > limit) skipped++; else out.push(l);
+    const header = /^diff --(git|cc|combined) /.test(l);
+    if (header) { count = 0; max = LOCK_FILE.test(l) ? 10 : 150; }
+    else if (max !== Infinity && /^(index |similarity |dissimilarity )/.test(l)) continue;
+    else count++;
+    full.push(l);
+    keep.push(count <= max);
   }
-  flush();
-  const res = finish(out, 500, 300, true);
-  return { text: res.text, truncated: res.truncated || dropped };
+  if (full[full.length - 1] === '') { full.pop(); keep.pop(); }
+  return clip(full, limit(keep, 500), 300);
 }
 
 // File content printed by "git show <revision>:<path>".
 const content = (raw) => finish(toLines(raw), 400, 500, true);
 
-function search(raw) {
-  const perFile = new Map();
-  const out = [];
-  for (const l of toLines(raw)) {
-    if (!l) continue;
-    const m = /^(.+?):\d+:/.exec(l);
-    if (m) {
-      const n = (perFile.get(m[1]) || 0) + 1;
-      perFile.set(m[1], n);
-      if (n > 10) continue;
-    }
-    out.push(l);
-  }
-  const extra = [...perFile].filter(([, n]) => n > 10).map(([file, n]) => `${file}: +${n - 10} more matches`);
-  const res = finish(out, 100, 200);
-  return {
-    text: [res.text, ...extra].join('\n'),
-    truncated: res.truncated || extra.length > 0,
-  };
-}
-
-const isNoise = (p) => p.split(/[\\/]/).some((part) => NOISE_DIRS.includes(part));
-
-function find(raw, args) {
+// Prints each file name once, followed by its matches as "<line>:<text>".
+function search(raw, args) {
   const all = toLines(raw).filter(Boolean);
-  if (args.some(isNoise)) return finish(all, 150);
-  const kept = all.filter((l) => !isNoise(l));
-  const res = finish(kept, 150);
-  const hidden = all.length - kept.length;
-  if (hidden > 0) res.text = [res.text, `[ktk: ${hidden} paths hidden in build or dependency folders]`].filter(Boolean).join('\n');
+  const parsed = all.map((l) => /^(.+?):(\d+):(.*)$/.exec(l));
+  const showNoise = args.some(isNoise);
+  const visible = all.map((l, i) => showNoise || !parsed[i] || !isNoise(parsed[i][1]));
+  const kept = all.filter((l, i) => visible[i]);
+  const matches = parsed.filter((m, i) => m && visible[i]);
+  const files = new Map();
+  for (const m of matches) files.set(m[1], [...(files.get(m[1]) || []), `${m[2]}:${m[3]}`]);
+  let full = kept;
+  let keep = kept.map(() => true);
+  if (matches.length === kept.length) {
+    const grouped = [];
+    const flags = [];
+    for (const [file, hits] of files) {
+      grouped.push(file.replace(/\\/g, '/').replace(/^\.\/(?=.)/, ''));
+      flags.push(true);
+      hits.forEach((hit, i) => { grouped.push(` ${hit}`); flags.push(i < 10); });
+    }
+    if (grouped.join('\n').length < kept.join('\n').length) { full = grouped; keep = flags; }
+  }
+  const res = clip(full, limit(keep, 100), 200);
+  if (kept.length < all.length) res.text += `${res.text ? '\n' : ''}[ktk: ${all.length - kept.length} matches hidden in build or dependency folders]`;
   return res;
 }
 
 const FILTERS = {
   generic: dropFilter(DROP.generic), npm: dropFilter(DROP.npm), ngBuild: dropFilter(DROP.ngBuild),
   lint: dropFilter(DROP.lint), ls: dropFilter(DROP.ls),
-  jsTest, pytest, pip, content, maven, gradle, gitStatus, gitLog, gitDiff, search, find,
+  jsTest, pytest, pip, content, maven, gradle, gitStatus, gitLog, gitDiff, search,
+  paths: (raw, args) => paths(raw, args, toLines),
 };
-module.exports = { FILTERS, NOISE_DIRS };
+module.exports = { FILTERS };
 ```
 
 ### src/rewrite.js
@@ -483,6 +570,12 @@ const ELIGIBLE = {
   ls: (a) => !slash(a),
   tree: (a) => a.length === 0 || (a.length === 1 && /^[^-/]/.test(a[0]))
     || (a[0] === '-L' && /^\d+$/.test(a[1] || '') && (a.length === 2 || (a.length === 3 && /^[^-/]/.test(a[2])))),
+  dir: (a) => {
+    const names = a.filter((x) => !/^(\/(s|b|a|a:?-d))+$/i.test(x));
+    const switches = a.filter((x) => !names.includes(x)).join('').toLowerCase();
+    return /\/s/.test(switches) && /\/b/.test(switches) && names.length <= 1 && !names.some((n) => n.startsWith('/'));
+  },
+  findstr: (a) => some(a, /^(\/\w)*\/s(\/\w)*$/i),
   cat: (a) => a.length === 1 && /^[^-/]/.test(a[0]) && !/[*?]/.test(a[0]),
   find: (a) => !slash(a) && some(a, /^-(name|iname|type|path|maxdepth|mtime|size)$/)
     && !some(a, /^-(delete|exec|execdir|ok|okdir|fprint\w*|fls)$/),
@@ -598,15 +691,72 @@ PATH folders: split `ctx.env.PATH`, or `ctx.env.Path` when `PATH` is not set, at
 
 ### src/store.js
 
-Exports: `debugLog`, `recordStats`, `saveLog`, `readStats`. No function in this file throws.
+**Copy exactly** as the complete file:
 
-| Function | Behavior |
-|---|---|
-| `append(file, line, maxBytes)` (internal) | Create the folder. If the file is larger than `maxBytes`, delete it. Append `line + '\n'`. Ignore all errors |
-| `debugLog(ctx, text)` | `append` to `dataDir/hook-debug.log`, limit 1 MiB |
-| `recordStats(ctx, entry)` | `append` `JSON.stringify(entry)` to `dataDir/stats.jsonl`, limit 5 MiB |
-| `saveLog(ctx, name, buffer)` | Write `buffer` to `dataDir/logs/<Date.now()>-<process.pid>-<name>.log`. Then sort all `*.log` names in that folder ascending and delete all but the last 20. Return the path with `/` instead of `\`. Return `null` on any error |
-| `readStats(ctx)` | Array of parsed lines of `stats.jsonl`. Skip invalid lines. Return `[]` when the file is missing |
+```js
+'use strict';
+const fs = require('fs');
+const path = require('path');
+
+const MIB = 1024 * 1024;
+
+function append(file, line, maxBytes) {
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    if (fs.existsSync(file) && fs.statSync(file).size > maxBytes) fs.rmSync(file);
+    fs.appendFileSync(file, `${line}\n`);
+  } catch { /* bookkeeping must never break a command */ }
+}
+
+const debugLog = (ctx, text) => append(path.join(ctx.dataDir, 'hook-debug.log'), text, MIB);
+const recordStats = (ctx, entry) => append(path.join(ctx.dataDir, 'stats.jsonl'), JSON.stringify(entry), 5 * MIB);
+
+const logDir = (ctx) => path.join(ctx.dataDir, 'logs');
+const LOG_NAME = /^\d+-([a-z][a-z0-9]{3})\.(raw|txt|tree)$/;
+
+function listLogs(ctx) {
+  try { return fs.readdirSync(logDir(ctx)).sort(); } catch { return []; }
+}
+
+// Four characters are enough for 20 saved outputs and cost the agent few tokens.
+function newId(used) {
+  for (;;) {
+    const id = String.fromCharCode(97 + Math.floor(Math.random() * 26)) + Math.random().toString(36).slice(2, 5).padEnd(3, '0');
+    if (!used.has(id)) return id;
+  }
+}
+
+// Stores the unfiltered output (raw, may be null) and the complete filtered lines. Returns the id or null.
+function saveOutput(ctx, raw, full, isTree) {
+  try {
+    fs.mkdirSync(logDir(ctx), { recursive: true });
+    const id = newId(new Set(listLogs(ctx).map((n) => (LOG_NAME.exec(n) || [])[1])));
+    const base = path.join(logDir(ctx), `${Date.now()}-${id}`);
+    if (raw) fs.writeFileSync(`${base}.raw`, raw);
+    fs.writeFileSync(`${base}.${isTree ? 'tree' : 'txt'}`, full.join('\n'));
+    const names = listLogs(ctx);
+    const newest = [...new Set(names.map((n) => n.replace(/\.\w+$/, '')))].slice(-20);
+    for (const n of names) if (!newest.includes(n.replace(/\.\w+$/, ''))) fs.rmSync(path.join(logDir(ctx), n), { force: true });
+    return id;
+  } catch { return null; }
+}
+
+function readOutput(ctx, id, raw) {
+  const name = listLogs(ctx).find((n) => {
+    const m = LOG_NAME.exec(n);
+    return m && m[1] === id && (m[2] === 'raw') === raw;
+  });
+  if (!name) return null;
+  return { text: fs.readFileSync(path.join(logDir(ctx), name), 'utf8'), isTree: name.endsWith('.tree') };
+}
+
+function readStats(ctx) {
+  let text;
+  try { text = fs.readFileSync(path.join(ctx.dataDir, 'stats.jsonl'), 'utf8'); } catch { return []; }
+  return text.split('\n').filter(Boolean).flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } });
+}
+module.exports = { debugLog, recordStats, saveOutput, readOutput, readStats };
+```
 
 ### src/java.js
 
@@ -672,7 +822,7 @@ Export: `createTools(ctx, cfg)`. It returns the object below. When an executable
 
 ### src/plan.js
 
-`plan(name, args, tools)` starts no process and reads no file except through `tools`. It returns `{ exe, args, filter, env?, live? }`. `filter` is a key of `FILTERS`. Missing `env` means `{}`. Missing `live` means `false`. **Copy exactly** as the complete file:
+**Copy exactly** as the complete file:
 
 ```js
 'use strict';
@@ -711,6 +861,8 @@ function planGitCommand(args) {
     if (!rest.some((a) => LOG_HAS_LIMIT.test(a))) extra.push('--max-count=20');
     return { args: [...head, ...extra, ...rest], filter: rest.some((a) => /^(-p|--patch)$/.test(a)) ? 'gitDiff' : 'gitLog' };
   }
+  if (args[at] === 'ls-files' && !rest.some((a) => /^(-s|--stage|-z|-t|-v|--format.*|--eol)$/.test(a))) return { args, filter: 'paths' };
+  if (args[at] === 'diff' && rest.includes('--name-only')) return { args, filter: 'paths' };
   if (args[at] === 'show' && rest.some((a) => /^[^-].*:./.test(a))) return { args, filter: 'content' };
   if (args[at] === 'diff' || args[at] === 'show') return { args, filter: 'gitDiff' };
   return { args, filter: 'generic' };
@@ -743,6 +895,9 @@ function grepExcludes(args) {
   return ['--exclude-dir=.git', '--exclude-dir=node_modules'];
 }
 
+// grep -l, grep -rl, rg -l and similar print file names only.
+const listsFiles = (args) => args.some((a) => /^-[a-zA-Z]*[lL]$|^-[lL][a-zA-Z]*$|^--files-with(out)?-match(es)?$/.test(a));
+
 function plan(name, args, tools) {
   const noglob = { MSYS: 'noglob' };
   const utf8 = { PYTHONIOENCODING: 'utf-8' };
@@ -771,9 +926,10 @@ function plan(name, args, tools) {
     case 'pip': return { exe: tools.python(), args: ['-m', 'pip', ...args], filter: 'pip', env: utf8 };
     case 'ruff': return { exe: tools.path('ruff'), args, filter: 'lint', live: isWatch(args) };
     case 'ls': return { exe: tools.unix('ls'), args, filter: 'ls' };
-    case 'find': return { exe: tools.unix('find'), args, filter: 'find', env: noglob };
-    case 'grep': return { exe: tools.unix('grep'), args: [...grepExcludes(args), ...args], filter: 'search', env: noglob };
-    case 'rg': return { exe: tools.path('rg'), args: ['--line-number', '--no-heading', '--color=never', ...args], filter: 'search' };
+    case 'find': return { exe: tools.unix('find'), args, filter: 'paths', env: noglob };
+    case 'grep': return { exe: tools.unix('grep'), args: [...grepExcludes(args), ...args], filter: listsFiles(args) ? 'paths' : 'search', env: noglob };
+    case 'findstr': return { exe: tools.path('findstr'), args, filter: args.some((a) => /^(\/\w)*\/m(\/\w)*$/i.test(a)) ? 'paths' : 'search' };
+    case 'rg': return { exe: tools.path('rg'), args: ['--line-number', '--no-heading', '--color=never', ...args], filter: args.includes('--files') || listsFiles(args) ? 'paths' : 'search' };
     default: throw new Error(`unsupported command "${name}"; use "ktk raw ${name} ..."`);
   }
 }
@@ -782,14 +938,22 @@ module.exports = { plan };
 
 ### src/native.js
 
-`tree(cwd, args)` and `cat(cwd, args)` return `{ rawBytes, text }` and throw `Error` on failure. **Copy exactly** as the complete file:
+**Copy exactly** as the complete file:
 
 ```js
 'use strict';
 const fs = require('fs');
 const path = require('path');
 const { toLines, finish } = require('./text');
-const { NOISE_DIRS } = require('./filters');
+const { NOISE_DIRS, isNoise, showPaths } = require('./paths');
+
+// Name of the only entry when it is a normal folder, otherwise null.
+function onlyFolder(dir) {
+  try {
+    const entries = fs.readdirSync(dir, { withFileTypes: true });
+    return entries.length === 1 && entries[0].isDirectory() && !NOISE_DIRS.includes(entries[0].name) ? entries[0].name : null;
+  } catch { return null; }
+}
 
 function tree(cwd, args) {
   const hasDepth = args[0] === '-L';
@@ -804,17 +968,63 @@ function tree(cwd, args) {
     try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
     entries.sort((a, b) => (a.name < b.name ? -1 : 1));
     for (const e of entries) {
-      if (out.length > 1000) return;
+      if (out.length > 5000) return;
       const isDir = e.isDirectory();
       if (isDir && NOISE_DIRS.includes(e.name)) { hidden.add(e.name); continue; }
-      out.push(`${'  '.repeat(level)}${e.name}${isDir ? '/' : ''}`);
-      if (isDir && level < depth) walk(path.join(dir, e.name), level + 1);
+      let label = e.name;
+      let target = path.join(dir, e.name);
+      // A folder that only contains one folder shares its line and does not count as a level.
+      for (let only = isDir && onlyFolder(target); only; only = onlyFolder(target)) {
+        label += `/${only}`;
+        target = path.join(target, only);
+      }
+      out.push(`${'  '.repeat(level)}${label}${isDir ? '/' : ''}`);
+      if (isDir && level < depth) walk(target, level + 1);
     }
   };
   walk(base, 1);
-  let { text } = finish(out, 200);
-  if (hidden.size) text += `\n[ktk: hidden folders: ${[...hidden].sort().join(', ')}]`;
-  return { rawBytes: Buffer.byteLength(out.join('\n')), text };
+  const res = finish(out, 200);
+  if (hidden.size) res.text += `\n[ktk: hidden folders: ${[...hidden].sort().join(', ')}]`;
+  return { ...res, isTree: true, code: 0, rawBytes: Buffer.byteLength(out.join('\n')) };
+}
+
+const isSwitch = (arg) => /^(\/(s|b|a|a:?-d))+$/i.test(arg);
+
+// "dir /s /b [folder\\][pattern]": lists matching files below a folder. Same names as cmd.exe, shorter output.
+function dir(cwd, args) {
+  const target = args.find((a) => !isSwitch(a)) || '.';
+  const filesOnly = args.some((a) => /-d/i.test(a) && isSwitch(a));
+  const full = path.resolve(cwd, target.replace(/\\/g, path.sep));
+  const isFolder = fs.existsSync(full) && fs.statSync(full).isDirectory();
+  const base = isFolder ? full : path.dirname(full);
+  const pattern = isFolder || path.basename(full) === '*.*' ? '*' : path.basename(full);
+  const regex = new RegExp(`^${pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`, 'i');
+  const found = [];
+  const showNoise = isNoise(target);
+  const hidden = new Set();
+  const walk = (folder) => {
+    let entries;
+    try { entries = fs.readdirSync(folder, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      if (found.length >= 50000) return;
+      const isDir = e.isDirectory();
+      if (isDir && !showNoise && NOISE_DIRS.includes(e.name)) { hidden.add(e.name); continue; }
+      const file = path.join(folder, e.name);
+      if (regex.test(e.name) && !(isDir && filesOnly)) found.push(isDir ? `${file}${path.sep}` : file);
+      if (isDir) walk(file);
+    }
+  };
+  walk(base);
+  const inside = base === cwd || base.startsWith(cwd + path.sep);
+  const res = showPaths(found.map((f) => (inside ? f.slice(cwd.length + 1) : f)));
+  const notes = [];
+  if (found.length === 0) notes.push('File Not Found');
+  if (res.isTree) notes.push(`[ktk: ${found.length} paths as a tree]`);
+  if (hidden.size) notes.push(`[ktk: skipped folders: ${[...hidden].sort().join(', ')}]`);
+  return {
+    ...res, text: [res.text, ...notes].filter(Boolean).join('\n'),
+    code: found.length > 0 ? 0 : 1, rawBytes: Buffer.byteLength(found.join('\r\n')),
+  };
 }
 
 // Windows tools often save UTF-16. Returns null for binary data.
@@ -825,44 +1035,87 @@ function decode(data) {
   return data.toString('utf8').replace(/^\uFEFF/, '');
 }
 
+const PAGE = 400;
+
+// "121-640" -> [121, 640], "121" -> [121, last]. Returns null when the text is not a range.
+function parseRange(text, last) {
+  const m = /^(\d+)(?:-(\d+))?$/.exec(text || '');
+  if (!m) return null;
+  const from = Math.max(1, Number(m[1]));
+  return [from, Math.min(last, m[2] ? Number(m[2]) : last)];
+}
+
+// Prints at most PAGE lines of a range. command(from, to) builds the command for the next page.
+function page(lines, range, command) {
+  const [from, wanted] = range;
+  if (from > lines.length || wanted < from) throw new Error(`no such lines; there are ${lines.length} lines`);
+  const to = Math.min(wanted, from + PAGE - 1);
+  const text = lines.slice(from - 1, to).map((l) => (l.length > 2000 ? `${l.slice(0, 2000)}…` : l)).join('\n');
+  const next = to < wanted ? `; next: ${command(to + 1, wanted)}` : '';
+  return `${text}\n[ktk: lines ${from}-${to} of ${lines.length}${next}]`;
+}
+
 function cat(cwd, args) {
-  if (args.length !== 1) throw new Error('usage: ktk cat <file>');
+  const usage = 'usage: ktk cat <file> [<from>-<to>]';
+  if (args.length < 1 || args.length > 2) throw new Error(usage);
   let data;
   try { data = fs.readFileSync(path.resolve(cwd, args[0])); } catch (e) { throw new Error(`cannot read ${args[0]}: ${e.code}`); }
-  const text = decode(data);
-  if (text === null) return { rawBytes: data.length, text: `[binary file, ${data.length} bytes]` };
-  const lines = toLines(text);
+  const content = decode(data);
+  if (content === null) return { rawBytes: data.length, code: 0, text: `[binary file, ${data.length} bytes]` };
+  const lines = toLines(content);
   if (lines[lines.length - 1] === '') lines.pop();
-  const res = finish(lines, 400, 500, true);
-  if (res.truncated) res.text += `\n[ktk: shortened; the file has ${lines.length} lines, read it directly for the rest]`;
-  return { rawBytes: data.length, text: res.text };
+  const command = (from, to) => `ktk cat ${/\s/.test(args[0]) ? `"${args[0]}"` : args[0]} ${from}-${to}`;
+  if (args.length === 2) {
+    const range = parseRange(args[1], lines.length);
+    if (!range) throw new Error(usage);
+    return { rawBytes: 0, code: 0, text: page(lines, range, command) };
+  }
+  let { text, hidden } = finish(lines, PAGE, 500, true);
+  if (hidden.length > 0) text += `\n[ktk: lines ${hidden[0][0]}-${hidden[0][1]} of ${lines.length} hidden; show them: ${command(...hidden[0])}]`;
+  return { rawBytes: data.length, code: 0, text };
 }
-module.exports = { tree, cat };
+module.exports = { tree, dir, cat, isSwitch, parseRange, page };
 ```
 
 ### src/run.js
 
-Exports: `run`, `raw`, `compose`, `execute`. Imports: `clean` from `./text`, `FILTERS` from `./filters`, `launch` and `Collector` from `./spawn`, `loadConfig` and `which` from `./context`, `createTools` from `./tools`, `plan` from `./plan`, `saveLog` and `recordStats` from `./store`, `tree` and `cat` from `./native`. **Copy exactly:**
+**Copy exactly** as the complete file:
 
 ```js
-// Builds the text shown to the agent. save() stores the full output and returns its path or null.
+'use strict';
+const { clean, toLines } = require('./text');
+const { FILTERS } = require('./filters');
+const { launch, Collector } = require('./spawn');
+const { loadConfig, which } = require('./context');
+const { createTools } = require('./tools');
+const { plan } = require('./plan');
+const { saveOutput, readOutput, recordStats } = require('./store');
+const native = require('./native');
+
+// The last line tells the agent how to get what is missing.
+function hint(id, { hidden = [], full = [] }, noiseRemoved) {
+  if (!id) return '[ktk: full output could not be saved]';
+  const parts = [];
+  if (hidden.length === 1) parts.push(`lines ${hidden[0].join('-')} of ${full.length} hidden; show them: ktk show ${id} ${hidden[0].join('-')}`);
+  else if (hidden.length > 1) parts.push(`show hidden lines: ktk show ${id} <from>-<to>`);
+  else if (!noiseRemoved) parts.push(`long lines were cut; show them: ktk show ${id} <from>-<to>`);
+  if (noiseRemoved) parts.push(`full log: ktk show ${id} raw`);
+  return `[ktk: ${parts.join('; ')}]`;
+}
+
+// Builds the text shown to the agent. save(full, isTree) stores the output and returns its id or null.
 function compose(raw, code, filterName, args, save) {
   const plain = clean(raw).trim();
   if (!plain) return '';
-  const res = FILTERS[filterName](raw, args);
-  let { text } = res;
-  let { truncated } = res;
-  if (!text) {
-    if (code === 0) text = 'ok';
-    else ({ text, truncated } = FILTERS.generic(raw, args));
+  let res = FILTERS[filterName](raw, args);
+  if (!res.text) {
+    if (code === 0) return 'ok';
+    res = FILTERS.generic(raw, args);
   }
   const squash = (s) => s.replace(/\s+/g, '');
-  const failedAndShortened = code !== 0 && squash(text) !== squash(plain);
-  if (truncated || failedAndShortened) {
-    const file = save();
-    text += file ? `\n[ktk full output: ${file}]` : '\n[ktk: full output could not be saved]';
-  }
-  return text;
+  const noiseRemoved = code !== 0 && squash(res.full.join('')) !== squash(plain) && !res.isTree;
+  if (!res.truncated && !noiseRemoved) return res.text;
+  return `${res.text}\n${hint(save(res.full, res.isTree), res, noiseRemoved)}`;
 }
 
 // Resolves to { code, buffer }. Never rejects.
@@ -884,21 +1137,61 @@ function execute(spec, ctx) {
     child.on('close', (code) => end(code === null ? 1 : code));
   });
 }
+
+async function run(name, args, ctx) {
+  if (['tree', 'dir', 'cat'].includes(name)) {
+    const res = native[name](ctx.cwd, args);
+    let { text } = res;
+    if (res.truncated) text += `\n${hint(saveOutput(ctx, null, res.full, true), res, false)}`;
+    if (text) process.stdout.write(`${text}\n`);
+    recordStats(ctx, { t: Date.now(), cmd: name, rawBytes: res.rawBytes, outBytes: Buffer.byteLength(text) });
+    return res.code;
+  }
+  const spec = plan(name, args, createTools(ctx, loadConfig(ctx)));
+  if (ctx.env.KTK_DISABLED === '1') spec.live = true;
+  const { code, buffer } = await execute(spec, ctx);
+  if (spec.live) return code;
+  const text = compose(buffer.toString('utf8'), code, spec.filter, spec.args, (full, isTree) => saveOutput(ctx, buffer, full, isTree));
+  if (text) process.stdout.write(`${text}\n`);
+  recordStats(ctx, { t: Date.now(), cmd: name, rawBytes: buffer.length, outBytes: Buffer.byteLength(text) });
+  return code;
+}
+
+async function raw(args, ctx) {
+  if (args.length === 0) throw new Error('usage: ktk raw <command> [args]');
+  const exe = which(ctx, args[0]);
+  if (!exe) throw new Error(`${args[0]} not found on PATH`);
+  return (await execute({ exe, args: args.slice(1), live: true }, ctx)).code;
+}
+// "ktk show <id> [raw] [<from>-<to>]": prints a range of a saved output.
+function show(args, ctx) {
+  const usage = 'usage: ktk show <id> [raw] [<from>-<to>]';
+  const wantsRaw = args[1] === 'raw';
+  const rangeText = args[wantsRaw ? 2 : 1];
+  if (args.length < 1 || args.length > (wantsRaw ? 3 : 2)) throw new Error(usage);
+  const saved = readOutput(ctx, args[0], wantsRaw);
+  if (!saved) throw new Error(`no saved output "${args[0]}"${wantsRaw ? ' in raw form' : ''}; only the newest 20 are kept, run the command again`);
+  const lines = wantsRaw ? toLines(saved.text) : saved.text.split('\n');
+  const range = rangeText === undefined ? [1, lines.length] : native.parseRange(rangeText, lines.length);
+  if (!range) throw new Error(usage);
+  let text = native.page(lines, range, (from, to) => `ktk show ${args[0]} ${wantsRaw ? 'raw ' : ''}${from}-${to}`);
+  if (saved.isTree) {
+    // Repeat the parent folders, so that the range can be read on its own.
+    const parents = [];
+    let indent = /^ */.exec(lines[range[0] - 1])[0].length;
+    for (let i = range[0] - 2; i >= 0 && indent > 0; i--) {
+      const own = /^ */.exec(lines[i])[0].length;
+      if (own < indent) { parents.unshift(lines[i]); indent = own; }
+    }
+    text = [...parents, text].join('\n');
+  }
+  process.stdout.write(`${text}\n`);
+  // Counted as cost, so that "ktk gain" stays honest.
+  recordStats(ctx, { t: Date.now(), cmd: 'show', rawBytes: 0, outBytes: Buffer.byteLength(text) });
+  return 0;
+}
+module.exports = { run, raw, show, compose, execute };
 ```
-
-`async run(name, args, ctx)` returns the exit code:
-
-1. If `name` is `tree` or `cat`: call the function from `native.js` with `ctx.cwd` and `args`, print `text` plus `\n` when it is not empty, record statistics, return 0.
-2. `spec = plan(name, args, createTools(ctx, loadConfig(ctx)))`.
-3. If `ctx.env.KTK_DISABLED` is `'1'`, set `spec.live = true`.
-4. `const { code, buffer } = await execute(spec, ctx)`.
-5. If `spec.live`, return `code`.
-6. `text = compose(buffer.toString('utf8'), code, spec.filter, spec.args, () => saveLog(ctx, name, buffer))`.
-7. Print `text` plus `\n` when it is not empty.
-8. `recordStats(ctx, { t: Date.now(), cmd: name, rawBytes: buffer.length, outBytes: Buffer.byteLength(text) })`.
-9. Return `code`.
-
-`async raw(args, ctx)` returns the exit code: with no arguments throw `Error('usage: ktk raw <command> [args]')`. Find `args[0]` with `which`. If missing throw `Error('<name> not found on PATH')`. Call `execute({ exe, args: args.slice(1), live: true }, ctx)` and return its `code`.
 
 ### src/hook.js
 
@@ -965,11 +1258,12 @@ inclusion: always
 
 - The shell is cmd.exe. Use cmd syntax. Never run powershell, pwsh or .ps1 files: company policy blocks them.
 - Start these commands with `ktk`: git status, git diff, git log, git show, mvn, gradle, npm test, npm run build, npm run lint, ng build, ng lint, pytest, tsc, eslint.
+- To list files by name use `ktk dir /s /b <folder>\<pattern>`. The output is a tree: each folder is printed once, and its content is indented below it. Join the lines to get the path.
 - To explore files in the shell use `ktk tree`, `ktk grep -rn <text> <folder>`, `ktk find <folder> -name <pattern>` and `ktk cat <file>`.
 - Maven: run `ktk mvn <goals>`. Never run mvnw or mvnw.cmd.
 - Angular tests: run `ktk ng test --watch=false`.
 - Never add a pipe or a redirect to these commands. ktk already shortens the output.
-- If the output ends with `[ktk full output: <file>]`, read that file only when the shown lines are not enough.
+- Hidden parts are marked with line numbers. Run the `ktk show <id> <from>-<to>` command from the last line only when the shown lines are not enough. Never run the original command again for that.
 - For unfiltered output run `ktk raw <command>`.
 ```
 
@@ -1068,7 +1362,7 @@ function uninstallAll(ctx, { dryRun }, log) {
   // Delete known files only: KTK_HOME may point to a folder with other content.
   const logs = path.join(ctx.dataDir, 'logs');
   let names = [];
-  try { names = fs.readdirSync(logs).filter((n) => /^\d+-\d+-[\w-]+\.log$/.test(n)); } catch { /* no logs */ }
+  try { names = fs.readdirSync(logs).filter((n) => /^\d+-[\w-]+\.(log|raw|txt|tree)$/.test(n)); } catch { /* no logs */ }
   const data = [...DATA_FILES.map((n) => path.join(ctx.dataDir, n)), ...names.map((n) => path.join(logs, n))].filter((f) => fs.existsSync(f));
   if (data.length > 0) log(`${dryRun ? 'would remove' : 'removed'} ${data.length} data files in ${ctx.dataDir}`);
   if (!dryRun) {
@@ -1165,6 +1459,7 @@ Export: `main(argv, ctx = createContext())`, async, returns the exit code. `cmd 
 | `install`, `uninstall` | `setup(cmd, args, ctx)`, see below | 0 |
 | `update` | `update(args, ctx)`, see below | 0, or from the refresh process |
 | `init` | same as `install kiro`: `setup('install', ['kiro', ...args], ctx)` | 0 |
+| `show` | `show(args, ctx)` from `run.js` | 0 |
 | `raw` | `raw(args, ctx)` | from the command |
 | anything else | `run(cmd, args, ctx)` | from the tool |
 
@@ -1233,6 +1528,7 @@ ktk - Kiro Token Killer
 
   ktk <tool> [args]          run a tool and shorten its output
   ktk raw <command> [args]   run a command without filtering
+  ktk show <id> [<from>-<to>]  show hidden lines of an earlier output, or "ktk show <id> raw"
   ktk rewrite "<command>"    show what the Kiro hook would run
   ktk install kiro           set up Kiro for this project
   ktk install -g kiro        set up Kiro for all projects of this user
@@ -1248,7 +1544,7 @@ install options: --deny (block instead of rewrite), --dry-run (write nothing)
 uninstall options: --dry-run (remove nothing)
 update options: --check (only show what is new), --refresh (only refresh every setup)
 
-tools: git mvn gradle npm ng jest vitest tsc eslint prettier pytest mypy ruff pip ls tree cat find grep rg
+tools: git mvn gradle npm ng jest vitest tsc eslint prettier pytest mypy ruff pip ls tree dir cat find grep findstr rg
 ```
 
 ## Data Models
@@ -1290,7 +1586,7 @@ One JSON object per line: `{"t":1798270000000,"cmd":"mvn","rawBytes":52000,"outB
 | `cmdLine` | `{ exe, args, out }` or `{ exe, args, throws: true }` | `cmdLine(exe, args)` equals `out`, or throws |
 | `majorVersion` | `{ in, out }` | `majorVersion(in)` equals `out` |
 | `javaVersion` | `{ pom, gradle, out }` | `versionIn(pom, gradle)` equals `out` |
-| `filters` | `{ name, filter, args, raw, text, truncated }` | `FILTERS[filter](raw.join('\n'), args)` deep-equals `{ text: text.join('\n'), truncated }` |
+| `filters` | `{ name, filter, args, raw, text, truncated }` | `FILTERS[filter](raw.join('\n'), args)` returns this `text` (joined with `\n`) and `truncated`. Ignore the other fields |
 | `plan` | `{ name, args, scripts?, out }` | `plan(name, args, stubTools)` has the values in `out`. Missing `live` counts as `false`, missing `env` as `{}` |
 | `hook` | `{ name, in, deny, out, logs }` | `handleHook(in, { deny, disabled: false, log })` deep-equals `out`, and `log` was called `logs` times |
 
@@ -1354,7 +1650,7 @@ const stubTools = (scripts = {}) => ({
 | Forbidden character in an argument for a batch file | stderr message, exit code 1, tool not started |
 | Tool cannot be started | stderr message, exit code 127 |
 | Tool ended by a signal | exit code 1 |
-| Full log cannot be written | last line `[ktk: full output could not be saved]`, exit code of the tool |
+| Output cannot be saved | last line `[ktk: full output could not be saved]`, exit code of the tool |
 | Statistics cannot be written | ignored |
 | Any error in `ktk hook` | no output, exit code 0 |
 

@@ -1,31 +1,37 @@
 'use strict';
-const { clean } = require('./text');
+const { clean, toLines } = require('./text');
 const { FILTERS } = require('./filters');
 const { launch, Collector } = require('./spawn');
 const { loadConfig, which } = require('./context');
 const { createTools } = require('./tools');
 const { plan } = require('./plan');
-const { saveLog, recordStats } = require('./store');
+const { saveOutput, readOutput, recordStats } = require('./store');
 const native = require('./native');
 
-// Builds the text shown to the agent. save() stores the full output and returns its path or null.
+// The last line tells the agent how to get what is missing.
+function hint(id, { hidden = [], full = [] }, noiseRemoved) {
+  if (!id) return '[ktk: full output could not be saved]';
+  const parts = [];
+  if (hidden.length === 1) parts.push(`lines ${hidden[0].join('-')} of ${full.length} hidden; show them: ktk show ${id} ${hidden[0].join('-')}`);
+  else if (hidden.length > 1) parts.push(`show hidden lines: ktk show ${id} <from>-<to>`);
+  else if (!noiseRemoved) parts.push(`long lines were cut; show them: ktk show ${id} <from>-<to>`);
+  if (noiseRemoved) parts.push(`full log: ktk show ${id} raw`);
+  return `[ktk: ${parts.join('; ')}]`;
+}
+
+// Builds the text shown to the agent. save(full, isTree) stores the output and returns its id or null.
 function compose(raw, code, filterName, args, save) {
   const plain = clean(raw).trim();
   if (!plain) return '';
-  const res = FILTERS[filterName](raw, args);
-  let { text } = res;
-  let { truncated } = res;
-  if (!text) {
-    if (code === 0) text = 'ok';
-    else ({ text, truncated } = FILTERS.generic(raw, args));
+  let res = FILTERS[filterName](raw, args);
+  if (!res.text) {
+    if (code === 0) return 'ok';
+    res = FILTERS.generic(raw, args);
   }
   const squash = (s) => s.replace(/\s+/g, '');
-  const failedAndShortened = code !== 0 && squash(text) !== squash(plain);
-  if (truncated || failedAndShortened) {
-    const file = save();
-    text += file ? `\n[ktk full output: ${file}]` : '\n[ktk: full output could not be saved]';
-  }
-  return text;
+  const noiseRemoved = code !== 0 && squash(res.full.join('')) !== squash(plain) && !res.isTree;
+  if (!res.truncated && !noiseRemoved) return res.text;
+  return `${res.text}\n${hint(save(res.full, res.isTree), res, noiseRemoved)}`;
 }
 
 // Resolves to { code, buffer }. Never rejects.
@@ -49,17 +55,19 @@ function execute(spec, ctx) {
 }
 
 async function run(name, args, ctx) {
-  if (name === 'tree' || name === 'cat') {
-    const { rawBytes, text } = native[name](ctx.cwd, args);
+  if (['tree', 'dir', 'cat'].includes(name)) {
+    const res = native[name](ctx.cwd, args);
+    let { text } = res;
+    if (res.truncated) text += `\n${hint(saveOutput(ctx, null, res.full, true), res, false)}`;
     if (text) process.stdout.write(`${text}\n`);
-    recordStats(ctx, { t: Date.now(), cmd: name, rawBytes, outBytes: Buffer.byteLength(text) });
-    return 0;
+    recordStats(ctx, { t: Date.now(), cmd: name, rawBytes: res.rawBytes, outBytes: Buffer.byteLength(text) });
+    return res.code;
   }
   const spec = plan(name, args, createTools(ctx, loadConfig(ctx)));
   if (ctx.env.KTK_DISABLED === '1') spec.live = true;
   const { code, buffer } = await execute(spec, ctx);
   if (spec.live) return code;
-  const text = compose(buffer.toString('utf8'), code, spec.filter, spec.args, () => saveLog(ctx, name, buffer));
+  const text = compose(buffer.toString('utf8'), code, spec.filter, spec.args, (full, isTree) => saveOutput(ctx, buffer, full, isTree));
   if (text) process.stdout.write(`${text}\n`);
   recordStats(ctx, { t: Date.now(), cmd: name, rawBytes: buffer.length, outBytes: Buffer.byteLength(text) });
   return code;
@@ -71,4 +79,31 @@ async function raw(args, ctx) {
   if (!exe) throw new Error(`${args[0]} not found on PATH`);
   return (await execute({ exe, args: args.slice(1), live: true }, ctx)).code;
 }
-module.exports = { run, raw, compose, execute };
+// "ktk show <id> [raw] [<from>-<to>]": prints a range of a saved output.
+function show(args, ctx) {
+  const usage = 'usage: ktk show <id> [raw] [<from>-<to>]';
+  const wantsRaw = args[1] === 'raw';
+  const rangeText = args[wantsRaw ? 2 : 1];
+  if (args.length < 1 || args.length > (wantsRaw ? 3 : 2)) throw new Error(usage);
+  const saved = readOutput(ctx, args[0], wantsRaw);
+  if (!saved) throw new Error(`no saved output "${args[0]}"${wantsRaw ? ' in raw form' : ''}; only the newest 20 are kept, run the command again`);
+  const lines = wantsRaw ? toLines(saved.text) : saved.text.split('\n');
+  const range = rangeText === undefined ? [1, lines.length] : native.parseRange(rangeText, lines.length);
+  if (!range) throw new Error(usage);
+  let text = native.page(lines, range, (from, to) => `ktk show ${args[0]} ${wantsRaw ? 'raw ' : ''}${from}-${to}`);
+  if (saved.isTree) {
+    // Repeat the parent folders, so that the range can be read on its own.
+    const parents = [];
+    let indent = /^ */.exec(lines[range[0] - 1])[0].length;
+    for (let i = range[0] - 2; i >= 0 && indent > 0; i--) {
+      const own = /^ */.exec(lines[i])[0].length;
+      if (own < indent) { parents.unshift(lines[i]); indent = own; }
+    }
+    text = [...parents, text].join('\n');
+  }
+  process.stdout.write(`${text}\n`);
+  // Counted as cost, so that "ktk gain" stays honest.
+  recordStats(ctx, { t: Date.now(), cmd: 'show', rawBytes: 0, outBytes: Buffer.byteLength(text) });
+  return 0;
+}
+module.exports = { run, raw, show, compose, execute };

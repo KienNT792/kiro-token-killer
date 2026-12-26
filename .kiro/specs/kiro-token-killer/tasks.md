@@ -19,16 +19,16 @@ Rules for every task:
     - **Files:** `package.json`, `bin/ktk.js`, `test/vectors.json`
     - Copy `package.json` and `bin/ktk.js` exactly from the design
     - Create the folder `test`, then run `copy .kiro\specs\kiro-token-killer\vectors.json test\vectors.json`. Do not retype the file
-    - **Done when:** `node -e "const v=require('./test/vectors.json');if(v.rewrite.length!==125||v.filters.length!==45)process.exit(1)"`
+    - **Done when:** `node -e "const v=require('./test/vectors.json');if(v.rewrite.length!==139||v.filters.length!==50)process.exit(1)"`
     - _Requirements: 1.5, 6.5, 8.4_
 
 - [x] 2. Build the independent modules
   - [x] 2.1 Implement `src/text.js`
     - **Files:** `src/text.js`, `test/text.test.js`
-    - Copy the code exactly and export `clean`, `toLines`, `finish`
+    - Copy the file exactly
     - Test `clean`: `'\x1b[31ma\x1b[0m\r\nb'` gives `'a\nb'`, and `'10%\r20%\rdone'` gives `'done'`
     - Test `finish`: `['a ', '', '', 'b', '']` with limit 10 gives text `'a\n\nb'`, not truncated. The same input with `verbatim` true gives `'a \n\n\nb'`
-    - Test `finish`: 10 lines `l0` to `l9` with limit 5 give `l0`, `l1`, `l2`, `… 5 lines omitted …`, `l8`, `l9`, truncated
+    - Test `finish`: 10 lines `l0` to `l9` with limit 5 give `l0`, `l1`, `l2`, `… lines 4-8 hidden …`, `l8`, `l9`, truncated
     - Test `finish`: `['abcdef']` with limit 5 and width 3 gives `'abc…'`, truncated
     - **Done when:** `node --test test/text.test.js`
     - _Requirements: 5.4, 9.4_
@@ -57,12 +57,12 @@ Rules for every task:
     - _Requirements: 4.4, 10.1, 10.2, 10.3_
   - [x] 2.5 Implement `src/store.js`
     - **Files:** `src/store.js`, `test/store.test.js`
-    - Follow the function table in the design
-    - Test: after 25 calls of `saveLog` with a different `name` for each call (`a01` to `a25`), the folder `logs` holds 20 files. The returned path contains no `\`
-    - Test: when `dataDir` is the path of an existing file, `saveLog` returns `null` and `recordStats` does not throw
+    - Copy the file exactly
+    - Test: after 25 calls of `saveOutput(ctx, Buffer.from('raw <n>'), ['line <n>', 'b'], false)` the folder `logs` holds 40 files, all ids are different and match `/^[a-z][a-z0-9]{3}$/`. `readOutput(ctx, id, false)` returns the lines, `readOutput(ctx, id, true)` returns the raw text, and `readOutput(ctx, '..', false)` returns `null`
+    - Test: when `dataDir` is the path of an existing file, `saveOutput` returns `null` and `recordStats` does not throw
     - Test: `readStats` returns recorded entries and skips a line with the text `{bad`
     - **Done when:** `node --test test/store.test.js`
-    - _Requirements: 5.6, 12.2, 12.6_
+    - _Requirements: 5.4, 5.6, 12.2, 12.6_
   - [x] 2.6 Implement `src/setup.js`
     - **Files:** `src/setup.js`, `test/setup.test.js`
     - Follow the design. Copy the steering text and the marked code exactly
@@ -86,12 +86,12 @@ Rules for every task:
     - _Requirements: 13.1, 13.2, 13.3, 13.4_
 
 - [x] 3. Build the modules that use the first group
-  - [x] 3.1 Implement `src/filters.js`
-    - **Files:** `src/filters.js`, `test/filters.test.js`
-    - Copy the file exactly
+  - [x] 3.1 Implement `src/paths.js` and `src/filters.js`
+    - **Files:** `src/paths.js`, `src/filters.js`, `test/filters.test.js`
+    - Copy both files exactly
     - Test every item of the Vectors section `filters`
     - **Done when:** `node --test test/filters.test.js`
-    - _Requirements: 6.1, 6.2, 6.3, 6.4, 6.5, 6.6, 6.7, 6.8, 6.9, 8.6, 9.1, 9.3, 9.4, 9.5, 9.6, 9.9_
+    - _Requirements: 6.1, 6.2, 6.3, 6.4, 6.5, 6.6, 6.7, 6.8, 6.9, 5.8, 8.6, 9.1, 9.3, 9.4, 9.5, 9.6, 9.9, 9.12, 9.13_
   - [x] 3.2 Implement `src/java.js`
     - **Files:** `src/java.js`, `test/java.test.js`
     - Copy the constants and `majorVersion` exactly, then follow the function table
@@ -132,9 +132,11 @@ Rules for every task:
     - Test `tree(dir, ['-L', '1', 'src']).text`: `src\n  a.js`. A missing folder throws
     - Test `cat(dir, ['src/a.js']).text`: `a\n\n\nb`. `z.bin` gives `[binary file, 3 bytes]`. A missing file throws an error that contains `ENOENT`
     - Test `cat` with the text `đơn hàng` saved as UTF-16 LE, UTF-16 BE and UTF-8, each with a byte order mark: the output is `đơn hàng`
-    - Test `cat` with a file of 450 lines: the last output line contains `the file has 450 lines`
+    - Test `cat` with a file of 450 lines: the last output line is `[ktk: lines 241-290 of 450 hidden; show them: ktk cat f 241-290]` for the file name `f`
+    - Test `cat(dir, ['f', '3-4'])`: prints lines 3 and 4 and `[ktk: lines 3-4 of 450]`
+    - Test `dir`: with three `.java` files in `src/main/java/com/acme/a`, two in `src/main/java/com/acme/b` and one in `target`, `dir(root, ['/s', '/b', '*.java'])` returns code 0, prints `src/main/java/com/acme/` exactly once and ends with `[ktk: skipped folders: target]`. A pattern without match returns code 1 and `File Not Found`
     - **Done when:** `node --test test/native.test.js`
-    - _Requirements: 9.6, 9.7, 9.10_
+    - _Requirements: 9.6, 9.7, 9.10, 9.12, 9.14_
   - [x] 5.2 Implement `src/tools.js`
     - **Files:** `src/tools.js`, `test/tools.test.js`
     - Follow the member table
@@ -156,14 +158,15 @@ Rules for every task:
 - [x] 6. Connect everything
   - [x] 6.1 Implement `src/run.js`
     - **Files:** `src/run.js`, `test/run.test.js`
-    - Copy `compose` and `execute` exactly, then write `run` and `raw` from the steps
-    - Test `compose(raw, code, filter, args, save)` with `save` returning `C:/x.log`:
+    - Copy the file exactly
+    - Test `compose(raw, code, filter, args, save)` with `save` returning `k7f3`:
       - `'  \n'`, 1, `generic`, `[]` gives `''`
       - `'[INFO] x\n'`, 0, `maven`, `['test']` gives `ok`
       - `'[INFO] x\n'`, 1, `maven`, `['test']` gives `[INFO] x`
       - `'boom\n'`, 1, `generic`, `[]` gives `boom`
-      - `'PASS a\nboom\n'`, 1, `jsTest`, `[]` gives `boom`, line break, `[ktk full output: C:/x.log]`
+      - `'PASS a\nboom\n'`, 1, `jsTest`, `[]` gives `boom`, line break, `[ktk: full log: ktk show k7f3 raw]`
       - the same call with `save` returning `null` gives `boom`, line break, `[ktk: full output could not be saved]`
+      - 700 lines `line 1` to `line 700`, 0, `generic`, `[]` ends with `[ktk: lines 121-620 of 700 hidden; show them: ktk show k7f3 121-620]`
     - **Done when:** `node --test test/run.test.js`
     - _Requirements: 5.1, 5.2, 5.3, 5.4, 5.5, 5.7, 10.5, 12.2, 12.3, 12.6_
   - [x] 6.2 Implement `src/cli.js`
@@ -174,6 +177,7 @@ Rules for every task:
     - Test a batch file: write `gradlew.bat` with the lines `@echo off`, `echo error: %*`, `exit /b 3`, joined with `\r\n`. Run `ktk gradle test "a b"` (three arguments: `gradle`, `test`, `a b`). Exit code is 3, stdout contains `"a b"` with the quotes, and `--console=plain`
     - Test the same batch file with `KTK_DISABLED` set to `1`: exit code is 3
     - Test `gradle test` with the extra argument `%PATH%`: exit code 1, stderr contains `not supported for batch files`
+    - Test `dir /s /b *.java` with 230 files in two packages below `src/main/java/com/acme`: the last line names a `ktk show` command. Running it prints first `src/main/java/com/acme/` and last a line that starts with `[ktk: lines`. `show zzzz` gives exit code 1
     - Test `hook` with stdin `{"tool_input":{"command":"git status"}}`: stdout contains `ktk git status`, exit code 0. With stdin `x`: empty stdout, exit code 0
     - Test `hook` with `KTK_DEBUG` set to `1` and stdin `PAYLOAD`: `hook-debug.log` contains `PAYLOAD`
     - Test `install -g kiro`, `install kiro`, `uninstall -g kiro` and `uninstall --all` in this order: exit code 0 each time, and the hook files exist or are gone as expected
@@ -181,7 +185,7 @@ Rules for every task:
     - Test exit code 1 for `update --x`, `update --check --refresh`, `nope`, `init --x`, `install`, `install cursor`, `uninstall` and `uninstall --all kiro`. Test exit code 0 for `doctor`, `gain`, `--help` and `--version`
     - Test `rewrite "mvn test"` prints `ktk mvn test`, and `rewrite dir` prints `(unchanged)`
     - **Done when:** `node --test test/cli.test.js`
-    - _Requirements: 3.6, 3.7, 4.1, 4.3, 4.5, 5.1, 10.5, 11.5, 12.1, 12.5, 13.5, 13.6_
+    - _Requirements: 3.6, 3.7, 4.1, 5.9, 5.10, 5.11, 4.3, 4.5, 5.1, 10.5, 11.5, 12.1, 12.5, 13.5, 13.6_
   - [x] 6.3 Write the property tests
     - **Files:** `test/properties.test.js`
     - Use the generator from the Testing Strategy. Write one `test(...)` per property

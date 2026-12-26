@@ -36,10 +36,10 @@ Kiro CLI, Claude Code, Git Bash syntax, macOS, Linux, pnpm, yarn, docker, kubect
 - **Rewriter**: The function that turns a command line into its `ktk` form.
 - **Runner**: The part of KTK that starts a tool and prints the shortened output.
 - **Filter**: A function that turns raw output into shortened output.
-- **Tool**: One of `git`, `mvn`, `gradle`, `npm`, `ng`, `jest`, `vitest`, `tsc`, `eslint`, `prettier`, `pytest`, `mypy`, `ruff`, `pip`, `ls`, `tree`, `cat`, `find`, `grep`, `rg`.
+- **Tool**: One of `git`, `mvn`, `gradle`, `npm`, `ng`, `jest`, `vitest`, `tsc`, `eslint`, `prettier`, `pytest`, `mypy`, `ruff`, `pip`, `ls`, `tree`, `dir`, `cat`, `find`, `grep`, `findstr`, `rg`.
 - **Live mode**: The tool writes directly to the terminal. KTK does not capture or filter the output.
 - **Truncated**: Useful lines or characters were removed because of a size limit. Removing known noise is not truncation.
-- **Full log**: A file with the complete captured output of one command.
+- **Saved output**: The complete captured output and the complete filtered lines of one command, stored under an id of four characters.
 - **Vectors**: The file `test/vectors.json` with inputs and exact expected results.
 
 ## Requirements
@@ -105,10 +105,14 @@ Kiro CLI, Claude Code, Git Bash syntax, macOS, Linux, pnpm, yarn, docker, kubect
 1. WHEN a tool ends, THE Runner SHALL exit with the exit code of the tool.
 2. IF a tool cannot be started, THEN THE Runner SHALL exit with code 127.
 3. IF a tool fails and produced output, THEN THE Runner SHALL print at least one line of that output.
-4. WHEN the output was Truncated, or the tool failed and the Filter removed text, THE Runner SHALL save the Full log and print `[ktk full output: <path>]` as the last line.
+4. WHEN the output was Truncated, or the tool failed and the Filter removed text, THE Runner SHALL store a Saved output and print as last line how to show the missing part with `ktk show <id>`.
 5. WHEN a tool succeeds, produced output and the Filter removed all of it, THE Runner SHALL print `ok`.
-6. THE Runner SHALL keep the newest 20 Full logs and delete older ones.
+6. THE Runner SHALL keep the newest 20 Saved outputs and delete older ones.
 7. WHILE the captured output is larger than 20 MiB, THE Runner SHALL keep the first 10 MiB and at least the last 10 MiB.
+8. WHEN lines are hidden, THE output SHALL contain a marker with the first and last hidden line number at that position.
+9. WHEN `ktk show <id> <from>-<to>` runs, THE Runner SHALL print these lines, at most 400 per call, and name the command for the next lines.
+10. WHEN a shown range belongs to a tree, THE Runner SHALL first repeat the parent folders of its first line.
+11. WHEN `ktk show <id> raw` runs, THE Runner SHALL print the unfiltered output of a tool.
 
 ### Requirement 6: Java builds
 
@@ -161,15 +165,18 @@ Kiro CLI, Claude Code, Git Bash syntax, macOS, Linux, pnpm, yarn, docker, kubect
 
 1. WHEN `git status` runs without options, THE Runner SHALL print the branch line and one line per changed file, or `clean` when nothing changed.
 2. WHEN `git log` runs without a limit, THE Runner SHALL limit it to 20 commits and state the limit in the output.
-3. WHEN a file in `git diff` has more than 150 lines, THE Filter SHALL keep the first 150 and print the number of removed lines.
+3. WHEN a file in `git diff` has more than 150 lines, THE Filter SHALL keep the first 150 and hide the rest with a marker.
 4. THE Filter for `git diff` SHALL keep blank lines and trailing spaces inside the diff.
-5. WHEN a search finds more than 10 matches in one file, THE Filter SHALL keep the first 10 and print the number of remaining matches.
+5. WHEN a search finds more than 10 matches in one file, THE Filter SHALL keep the first 10 and hide the rest with a marker.
 6. WHEN `tree` or `find` skips build or dependency folders, THE output SHALL state that paths were hidden.
-7. WHEN `cat` reads a file with more than 400 lines, THE output SHALL be shortened and state the total number of lines.
+7. WHEN `cat` reads a file with more than 400 lines, THE output SHALL be shortened, state the total number of lines and name the command `ktk cat <file> <from>-<to>` for the hidden lines.
 8. THE Runner SHALL print Git file names with non-ASCII characters readable.
 9. WHEN `git status` finds conflicts or a detached HEAD, THE output SHALL point to `ktk raw git status`.
 10. WHEN `cat` reads a UTF-16 file with a byte order mark, THE output SHALL be the decoded text.
 11. WHEN `grep` runs without naming `.git` or `node_modules`, THE Runner SHALL exclude these folders.
+12. WHEN a command prints more than three paths, THE output SHALL be a tree that prints each folder once, if that is at least 10 percent shorter.
+13. WHEN a search prints line numbers, THE output SHALL print each file name once, above its matches.
+14. WHEN `dir /s /b` runs, THE Runner SHALL list the matching files itself, skip build and dependency folders, and exit with code 1 when nothing matches.
 
 ### Requirement 10: Configuration
 

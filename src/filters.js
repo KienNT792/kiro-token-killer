@@ -1,9 +1,9 @@
 'use strict';
-const { toLines, finish } = require('./text');
+const { toLines, clip, limit, finish } = require('./text');
+const { isNoise, paths } = require('./paths');
 
 // Stack frames that never point to the user's code.
 const FRAMEWORK = /^\s*(at (app\/\/|java\.base\/)?(org\.(junit|apache\.(maven|tomcat|catalina|coyote)|gradle|springframework|hibernate|mockito|assertj)|java\.|javax\.|jakarta\.|jdk\.|sun\.|com\.sun\.|worker\.org\.gradle)|\.\.\. \d+ (more|common frames omitted))/;
-const NOISE_DIRS = ['node_modules', '.git', 'target', 'build', 'dist', '.gradle', '.angular', '__pycache__', '.venv'];
 const LIFECYCLE = /^(clean|validate|compile|test-compile|test|integration-test|package|verify|install|deploy)$/;
 
 const DROP = {
@@ -172,7 +172,7 @@ function gradle(raw, args) {
 
 function gitStatus(raw) {
   const all = toLines(raw).filter(Boolean);
-  if (all.length === 1 && all[0].startsWith('## ') && all[0] !== '## HEAD (no branch)') return { text: `${all[0]}\nclean`, truncated: false };
+  if (all.length === 1 && all[0].startsWith('## ') && all[0] !== '## HEAD (no branch)') return finish([all[0], 'clean'], 2);
   const res = finish(all, 60);
   if (all.some((l) => /^(UU|AA|DD|AU|UA|DU|UD) /.test(l) || l === '## HEAD (no branch)')) {
     res.text += '\n[ktk: conflict, rebase or detached HEAD; run "ktk raw git status" for details]';
@@ -190,65 +190,56 @@ function gitLog(raw, args) {
 const LOCK_FILE = /(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|poetry\.lock|uv\.lock)"?$/;
 
 function gitDiff(raw) {
-  const out = [];
-  let limit = Infinity; // no limit before the first file header
+  const full = [];
+  const keep = [];
+  let max = Infinity; // no limit before the first file header
   let count = 0;
-  let skipped = 0;
-  let dropped = false;
-  const flush = () => {
-    if (skipped > 0) { out.push(`… ${skipped} more lines in this file …`); dropped = true; }
-    skipped = 0;
-  };
   for (const l of toLines(raw)) {
-    if (/^diff --(git|cc|combined) /.test(l)) { flush(); count = 0; limit = LOCK_FILE.test(l) ? 10 : 150; out.push(l); continue; }
-    if (limit !== Infinity && /^(index |similarity |dissimilarity )/.test(l)) continue;
-    count++;
-    if (count > limit) skipped++; else out.push(l);
+    const header = /^diff --(git|cc|combined) /.test(l);
+    if (header) { count = 0; max = LOCK_FILE.test(l) ? 10 : 150; }
+    else if (max !== Infinity && /^(index |similarity |dissimilarity )/.test(l)) continue;
+    else count++;
+    full.push(l);
+    keep.push(count <= max);
   }
-  flush();
-  const res = finish(out, 500, 300, true);
-  return { text: res.text, truncated: res.truncated || dropped };
+  if (full[full.length - 1] === '') { full.pop(); keep.pop(); }
+  return clip(full, limit(keep, 500), 300);
 }
 
 // File content printed by "git show <revision>:<path>".
 const content = (raw) => finish(toLines(raw), 400, 500, true);
 
-function search(raw) {
-  const perFile = new Map();
-  const out = [];
-  for (const l of toLines(raw)) {
-    if (!l) continue;
-    const m = /^(.+?):\d+:/.exec(l);
-    if (m) {
-      const n = (perFile.get(m[1]) || 0) + 1;
-      perFile.set(m[1], n);
-      if (n > 10) continue;
-    }
-    out.push(l);
-  }
-  const extra = [...perFile].filter(([, n]) => n > 10).map(([file, n]) => `${file}: +${n - 10} more matches`);
-  const res = finish(out, 100, 200);
-  return {
-    text: [res.text, ...extra].join('\n'),
-    truncated: res.truncated || extra.length > 0,
-  };
-}
-
-const isNoise = (p) => p.split(/[\\/]/).some((part) => NOISE_DIRS.includes(part));
-
-function find(raw, args) {
+// Prints each file name once, followed by its matches as "<line>:<text>".
+function search(raw, args) {
   const all = toLines(raw).filter(Boolean);
-  if (args.some(isNoise)) return finish(all, 150);
-  const kept = all.filter((l) => !isNoise(l));
-  const res = finish(kept, 150);
-  const hidden = all.length - kept.length;
-  if (hidden > 0) res.text = [res.text, `[ktk: ${hidden} paths hidden in build or dependency folders]`].filter(Boolean).join('\n');
+  const parsed = all.map((l) => /^(.+?):(\d+):(.*)$/.exec(l));
+  const showNoise = args.some(isNoise);
+  const visible = all.map((l, i) => showNoise || !parsed[i] || !isNoise(parsed[i][1]));
+  const kept = all.filter((l, i) => visible[i]);
+  const matches = parsed.filter((m, i) => m && visible[i]);
+  const files = new Map();
+  for (const m of matches) files.set(m[1], [...(files.get(m[1]) || []), `${m[2]}:${m[3]}`]);
+  let full = kept;
+  let keep = kept.map(() => true);
+  if (matches.length === kept.length) {
+    const grouped = [];
+    const flags = [];
+    for (const [file, hits] of files) {
+      grouped.push(file.replace(/\\/g, '/').replace(/^\.\/(?=.)/, ''));
+      flags.push(true);
+      hits.forEach((hit, i) => { grouped.push(` ${hit}`); flags.push(i < 10); });
+    }
+    if (grouped.join('\n').length < kept.join('\n').length) { full = grouped; keep = flags; }
+  }
+  const res = clip(full, limit(keep, 100), 200);
+  if (kept.length < all.length) res.text += `${res.text ? '\n' : ''}[ktk: ${all.length - kept.length} matches hidden in build or dependency folders]`;
   return res;
 }
 
 const FILTERS = {
   generic: dropFilter(DROP.generic), npm: dropFilter(DROP.npm), ngBuild: dropFilter(DROP.ngBuild),
   lint: dropFilter(DROP.lint), ls: dropFilter(DROP.ls),
-  jsTest, pytest, pip, content, maven, gradle, gitStatus, gitLog, gitDiff, search, find,
+  jsTest, pytest, pip, content, maven, gradle, gitStatus, gitLog, gitDiff, search,
+  paths: (raw, args) => paths(raw, args, toLines),
 };
-module.exports = { FILTERS, NOISE_DIRS };
+module.exports = { FILTERS };

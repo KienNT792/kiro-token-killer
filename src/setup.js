@@ -9,11 +9,12 @@ inclusion: always
 
 - The shell is cmd.exe. Use cmd syntax. Never run powershell, pwsh or .ps1 files: company policy blocks them.
 - Start these commands with \`ktk\`: git status, git diff, git log, git show, mvn, gradle, npm test, npm run build, npm run lint, ng build, ng lint, pytest, tsc, eslint.
+- To list files by name use \`ktk dir /s /b <folder>\\<pattern>\`. The output is a tree: each folder is printed once, and its content is indented below it. Join the lines to get the path.
 - To explore files in the shell use \`ktk tree\`, \`ktk grep -rn <text> <folder>\`, \`ktk find <folder> -name <pattern>\` and \`ktk cat <file>\`.
 - Maven: run \`ktk mvn <goals>\`. Never run mvnw or mvnw.cmd.
 - Angular tests: run \`ktk ng test --watch=false\`.
 - Never add a pipe or a redirect to these commands. ktk already shortens the output.
-- If the output ends with \`[ktk full output: <file>]\`, read that file only when the shown lines are not enough.
+- Hidden parts are marked with line numbers. Run the \`ktk show <id> <from>-<to>\` command from the last line only when the shown lines are not enough. Never run the original command again for that.
 - For unfiltered output run \`ktk raw <command>\`.
 `;
 
@@ -122,7 +123,7 @@ function uninstallAll(ctx, { dryRun }, log) {
   // Delete known files only: KTK_HOME may point to a folder with other content.
   const logs = path.join(ctx.dataDir, 'logs');
   let names = [];
-  try { names = fs.readdirSync(logs).filter((n) => /^\d+-\d+-[\w-]+\.log$/.test(n)); } catch { /* no logs */ }
+  try { names = fs.readdirSync(logs).filter((n) => /^\d+-[\w-]+\.(log|raw|txt|tree)$/.test(n)); } catch { /* no logs */ }
   const data = [...DATA_FILES.map((n) => path.join(ctx.dataDir, n)), ...names.map((n) => path.join(logs, n))].filter((f) => fs.existsSync(f));
   if (data.length > 0) log(`${dryRun ? 'would remove' : 'removed'} ${data.length} data files in ${ctx.dataDir}`);
   if (!dryRun) {

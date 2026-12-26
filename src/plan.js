@@ -34,6 +34,8 @@ function planGitCommand(args) {
     if (!rest.some((a) => LOG_HAS_LIMIT.test(a))) extra.push('--max-count=20');
     return { args: [...head, ...extra, ...rest], filter: rest.some((a) => /^(-p|--patch)$/.test(a)) ? 'gitDiff' : 'gitLog' };
   }
+  if (args[at] === 'ls-files' && !rest.some((a) => /^(-s|--stage|-z|-t|-v|--format.*|--eol)$/.test(a))) return { args, filter: 'paths' };
+  if (args[at] === 'diff' && rest.includes('--name-only')) return { args, filter: 'paths' };
   if (args[at] === 'show' && rest.some((a) => /^[^-].*:./.test(a))) return { args, filter: 'content' };
   if (args[at] === 'diff' || args[at] === 'show') return { args, filter: 'gitDiff' };
   return { args, filter: 'generic' };
@@ -66,6 +68,9 @@ function grepExcludes(args) {
   return ['--exclude-dir=.git', '--exclude-dir=node_modules'];
 }
 
+// grep -l, grep -rl, rg -l and similar print file names only.
+const listsFiles = (args) => args.some((a) => /^-[a-zA-Z]*[lL]$|^-[lL][a-zA-Z]*$|^--files-with(out)?-match(es)?$/.test(a));
+
 function plan(name, args, tools) {
   const noglob = { MSYS: 'noglob' };
   const utf8 = { PYTHONIOENCODING: 'utf-8' };
@@ -94,9 +99,10 @@ function plan(name, args, tools) {
     case 'pip': return { exe: tools.python(), args: ['-m', 'pip', ...args], filter: 'pip', env: utf8 };
     case 'ruff': return { exe: tools.path('ruff'), args, filter: 'lint', live: isWatch(args) };
     case 'ls': return { exe: tools.unix('ls'), args, filter: 'ls' };
-    case 'find': return { exe: tools.unix('find'), args, filter: 'find', env: noglob };
-    case 'grep': return { exe: tools.unix('grep'), args: [...grepExcludes(args), ...args], filter: 'search', env: noglob };
-    case 'rg': return { exe: tools.path('rg'), args: ['--line-number', '--no-heading', '--color=never', ...args], filter: 'search' };
+    case 'find': return { exe: tools.unix('find'), args, filter: 'paths', env: noglob };
+    case 'grep': return { exe: tools.unix('grep'), args: [...grepExcludes(args), ...args], filter: listsFiles(args) ? 'paths' : 'search', env: noglob };
+    case 'findstr': return { exe: tools.path('findstr'), args, filter: args.some((a) => /^(\/\w)*\/m(\/\w)*$/i.test(a)) ? 'paths' : 'search' };
+    case 'rg': return { exe: tools.path('rg'), args: ['--line-number', '--no-heading', '--color=never', ...args], filter: args.includes('--files') || listsFiles(args) ? 'paths' : 'search' };
     default: throw new Error(`unsupported command "${name}"; use "ktk raw ${name} ..."`);
   }
 }

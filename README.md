@@ -59,6 +59,8 @@ The generated hook contains your local install path, so do not commit a project'
 |---|---|
 | `ktk <tool> [args]` | Run a tool and shorten its output |
 | `ktk raw <command> [args]` | Run a command without filtering |
+| `ktk show <id> [<from>-<to>]` | Show hidden lines of an earlier output |
+| `ktk show <id> raw [<from>-<to>]` | Show the unfiltered output |
 | `ktk rewrite "<command>"` | Show what the hook would run |
 | `ktk install [-g] kiro [--deny] [--dry-run]` | Set up Kiro for this project, or for all projects with `-g` |
 | `ktk uninstall [-g] kiro [--dry-run]` | Remove that setup |
@@ -110,9 +112,11 @@ Maven is taken from `maven.home`, then the newest IntelliJ IDEA, then `MAVEN_HOM
 | `pip` | `install`, `list`, `show` |
 | `ls` | all |
 | `tree` | `tree [folder]`, `tree -L <n> [folder]` |
+| `dir` | `dir /s /b [folder\][pattern]` |
 | `cat` | one file, also as `type <file>` |
 | `find` | Unix syntax without `-exec` or `-delete` |
 | `grep` | recursive search, without `.git` and `node_modules` |
+| `findstr` | with `/s` |
 | `rg` | all |
 
 For build, test and lint tools, the endings `2>&1`, `2>nul`, `| head`, `| tail` and `| more` are dropped, because `ktk` already shortens the output. Commands with any other pipe or redirect, with `^`, or with JSON output are not rewritten.
@@ -123,6 +127,29 @@ Good to know:
 - Gradle hides assertion messages of failed tests by default. `ktk` then suggests `-i` and shortens that output, too.
 - For Spring Boot start failures, the description and action are kept and framework stack frames are removed.
 - Git file names such as `tiếng Việt.txt` are printed as text instead of octal codes.
+
+## Long lists and hidden lines
+
+File lists are printed as a tree, so that long Java package folders appear only once:
+
+```text
+src/main/java/com/acme/order/
+ constant/
+  AppContext.java
+  Application.java
+ dto/request/
+  OrderRequest.java
+[ktk: 3 paths as a tree]
+```
+
+Search results print each file name once, above its matches. When lines are hidden, a marker shows which ones, and the last line names the command that prints them:
+
+```text
+… lines 201-640 hidden …
+[ktk: lines 201-640 of 640 hidden; show them: ktk show k7f3 201-640]
+```
+
+`ktk show` prints at most 400 lines per call and does not run the original command again. The newest 20 outputs are kept. This applies to shell commands only. Results of Kiro's built-in search tools do not pass through `ktk`.
 
 ## Troubleshooting
 

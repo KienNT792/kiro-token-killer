@@ -46,6 +46,15 @@ test('Git for Windows tools receive patterns unexpanded', windows, () => {
   assert.match(run(['ls']).stdout, /a\.java/);
 });
 
+test('findstr groups matches by file', windows, () => {
+  const dir = tmp();
+  fs.mkdirSync(path.join(dir, 'com', 'acme'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'com', 'acme', 'A.java'), 'x ORDER 1\r\ny\r\nz ORDER 2\r\n');
+  const run = (args) => spawnSync(process.execPath, [BIN, ...args], { cwd: dir, encoding: 'utf8', env: { ...process.env, KTK_HOME: home } });
+  assert.strictEqual(run(['findstr', '/s', '/n', '/c:ORDER ', '*.java']).stdout, 'com/acme/A.java\n 1:x ORDER 1\n 3:z ORDER 2\n');
+  assert.strictEqual(run(['findstr', '/s', '/m', 'ORDER', '*.java']).stdout, 'com/acme/A.java\n');
+});
+
 test('hook', () => {
   const ok = ktk(['hook'], { input: '{"tool_input":{"command":"git status"}}' });
   assert.strictEqual(ok.status, 0);
@@ -78,6 +87,26 @@ test('update --refresh repairs an installed hook', () => {
   assert.strictEqual(ktk(['update', '--refresh']).status, 0);
   assert.strictEqual(fs.readFileSync(file, 'utf8'), expected);
   ktk(['uninstall', '--all']);
+});
+
+test('hidden lines can be shown later', () => {
+  const dir = tmp();
+  for (let i = 0; i < 230; i++) {
+    const folder = path.join(dir, 'src', 'main', 'java', 'com', 'acme', `m${i % 2}`);
+    fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(path.join(folder, `Class${String(i).padStart(3, '0')}.java`), '');
+  }
+  const run = (args) => spawnSync(process.execPath, [BIN, ...args], { cwd: dir, encoding: 'utf8', env: { ...process.env, KTK_HOME: home } });
+  const first = run(['dir', '/s', '/b', '*.java']);
+  assert.strictEqual(first.status, 0);
+  const [, id, range] = /lines 201-233 of 233 hidden; show them: ktk show (\w{4}) (\d+-\d+)\]/.exec(first.stdout);
+  const rest = run(['show', id, range]).stdout.trim().split('\n');
+  assert.deepStrictEqual(rest.slice(0, 3), ['src/main/java/com/acme/', ' m1/', '  Class165.java']);
+  assert.strictEqual(rest[rest.length - 1], '[ktk: lines 201-233 of 233]');
+  assert.strictEqual(rest.length, 36);
+  assert.match(run(['show', 'zzzz']).stderr, /no saved output "zzzz"/);
+  assert.match(run(['show', id, 'raw']).stderr, /in raw form/);
+  assert.strictEqual(run(['show', id, '999']).status, 1);
 });
 
 test('exit codes and rewrite', () => {
