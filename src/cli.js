@@ -12,12 +12,14 @@ const HELP = `ktk - Kiro Token Killer
   ktk uninstall kiro         remove the setup from this project
   ktk uninstall -g kiro      remove the setup for all projects of this user
   ktk uninstall --all        remove every setup and all ktk data
+  ktk update                 get the newest version and refresh every setup
   ktk doctor                 show detected tools
   ktk gain                   show estimated savings
   ktk hook [--deny]          used by Kiro, reads JSON from stdin
 
 install options: --deny (block instead of rewrite), --dry-run (write nothing)
 uninstall options: --dry-run (remove nothing)
+update options: --check (only show what is new), --refresh (only refresh every setup)
 
 tools: git mvn gradle npm ng jest vitest tsc eslint prettier pytest mypy ruff pip ls tree cat find grep rg
 `;
@@ -57,6 +59,21 @@ function setup(action, args, ctx) {
   return 0;
 }
 
+function update(args, ctx) {
+  const has = flags(args, ['--check', '--refresh']);
+  if (args.length > 1) throw new Error('usage: ktk update [--check | --refresh]');
+  const root = path.resolve(__dirname, '..');
+  const script = path.join(root, 'bin', 'ktk.js');
+  const log = (line) => process.stdout.write(`${line}\n`);
+  if (has('--refresh')) { require('./setup').refresh(ctx, script, log); return 0; }
+  const git = require('./context').which(ctx, 'git');
+  if (!git) throw new Error('git not found; run "ktk doctor"');
+  if (!require('./update').updateClone(git, root, { check: has('--check') }, log)) return 0;
+  // A new process, so that the new code writes the setup files.
+  const res = require('child_process').spawnSync(process.execPath, [script, 'update', '--refresh'], { cwd: ctx.cwd, env: ctx.env, stdio: 'inherit', windowsHide: true });
+  return res.status === null ? 1 : res.status;
+}
+
 async function hook(args, ctx) {
   try {
     const { handleHook } = require('./hook');
@@ -83,6 +100,7 @@ async function main(argv, ctx = createContext()) {
       case 'gain': return print(require('./report').gainLines(ctx));
       case 'init': return setup('install', ['kiro', ...args], ctx);
       case 'install': case 'uninstall': return setup(cmd, args, ctx);
+      case 'update': return update(args, ctx);
       case 'raw': return await require('./run').raw(args, ctx);
       default: return await require('./run').run(cmd, args, ctx);
     }

@@ -75,6 +75,19 @@ function install(ctx, scriptPath, { global, deny, dryRun }, log) {
   }
 }
 
+// Rewrites every existing setup with the current content. Keeps the --deny option of each setup.
+function refresh(ctx, scriptPath, log) {
+  let found = 0;
+  for (const root of new Set([ctx.home, ctx.cwd, ...readProjects(ctx)])) {
+    const current = read(path.join(root, '.kiro', FILES[0].rel));
+    if (current === null || !current.includes(FILES[0].marker)) continue;
+    found++;
+    const options = { global: root === ctx.home, deny: / hook --deny"/.test(current), dryRun: false };
+    try { install({ ...ctx, cwd: root }, scriptPath, options, log); } catch (e) { log(`skipped ${root}: ${e.message}`); }
+  }
+  if (found === 0) log('no Kiro setup found; run "ktk install -g kiro"');
+}
+
 // Removes the ktk files below root. Returns the number of files found.
 function removeFrom(root, dryRun, log) {
   let found = 0;
@@ -120,4 +133,4 @@ function uninstallAll(ctx, { dryRun }, log) {
   log('to remove the program itself, run: npm uninstall -g kiro-token-killer');
 }
 
-module.exports = { install, uninstall, uninstallAll, hookConfig, STEERING };
+module.exports = { install, uninstall, uninstallAll, refresh, hookConfig, STEERING };

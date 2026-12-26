@@ -4,7 +4,7 @@
 
 `ktk` runs a developer command on Windows, shortens its output before Kiro reads it, keeps the exit code, and saves the full output when information was removed. A Kiro `PreToolUse` hook turns `mvn test` into `ktk mvn test` automatically.
 
-- No dependencies, no network calls, no PowerShell.
+- No dependencies, no PowerShell. No network calls, except `ktk update`, which uses `git fetch`.
 - Failures, compile errors and totals are kept. Download lines, progress and passed tests are removed.
 - Commands that change a repository, publish or start a server are left unchanged.
 
@@ -51,7 +51,7 @@ Use one scope, not both: Kiro runs global and project hooks side by side, so the
 
 With a Kiro IDE older than 1.4.236, add `--deny`. The hook then blocks a supported command and tells the agent to run the `ktk` form.
 
-The generated hook contains your local install path, so do not commit a project's `.kiro/hooks/ktk.json`. If you move the `ktk` folder, run the install command again.
+The generated hook contains your local install path, so do not commit a project's `.kiro/hooks/ktk.json`. If you move the `ktk` folder, run `npm install -g .` in the new folder and then `ktk update --refresh`.
 
 ## Commands
 
@@ -63,6 +63,7 @@ The generated hook contains your local install path, so do not commit a project'
 | `ktk install [-g] kiro [--deny] [--dry-run]` | Set up Kiro for this project, or for all projects with `-g` |
 | `ktk uninstall [-g] kiro [--dry-run]` | Remove that setup |
 | `ktk uninstall --all [--dry-run]` | Remove every setup and all `ktk` data |
+| `ktk update [--check \| --refresh]` | Get the newest version and refresh every setup |
 | `ktk doctor` | Show detected tools |
 | `ktk gain` | Show estimated savings (bytes divided by 4) |
 
@@ -121,6 +122,19 @@ Commands with a pipe, a redirect or `^` are not rewritten.
 - The hook does nothing: look at `%USERPROFILE%\.ktk\hook-debug.log`. Set `KTK_DEBUG=1` to log complete payloads.
 - Turn everything off: set `KTK_DISABLED=1`.
 - Logs in `%USERPROFILE%\.ktk` can contain confidential build output. Do not share them.
+
+## Update
+
+```bat
+ktk update --check
+ktk update
+```
+
+`--check` lists the new commits and changes nothing. `ktk update` needs an installation from a git clone. It only fast-forwards the clone, and stops without changes when the clone has local changes or local commits, or when the new version needs a newer Node.js. Then it rewrites the hook and steering files of every setup and keeps the `--deny` option. Your own edits in `.kiro\steering\ktk.md` are replaced.
+
+Without a git clone, download the new version, run `npm install -g .` in its folder, and then `ktk update --refresh`.
+
+Start a new Kiro session after an update. `ktk` never checks for updates by itself.
 
 ## Uninstall
 

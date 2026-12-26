@@ -27,7 +27,7 @@ These decisions are final. Do not ask about them and do not replace them.
 
 ### Out of Scope
 
-Kiro CLI, Claude Code, Git Bash syntax, macOS, Linux, pnpm, yarn, docker, kubectl, a configuration UI, publishing to a registry, any network call made by `ktk` itself.
+Kiro CLI, Claude Code, Git Bash syntax, macOS, Linux, pnpm, yarn, docker, kubectl, a configuration UI, publishing to a registry, any network call other than the `git fetch` of `ktk update`, automatic update checks.
 
 ## Glossary
 
@@ -199,3 +199,16 @@ Kiro CLI, Claude Code, Git Bash syntax, macOS, Linux, pnpm, yarn, docker, kubect
 4. WHEN `ktk gain` runs, THE KTK SHALL print runs, estimated tokens and the saved percentage per command and in total, using bytes divided by 4 as the estimate.
 5. WHEN `ktk rewrite "<command>"` runs, THE KTK SHALL print the rewritten command or `(unchanged)`.
 6. IF writing statistics or logs fails, THEN THE Runner SHALL still print the output and return the correct exit code.
+
+### Requirement 13: Update
+
+**User Story:** As a developer, I want to update KTK with one command, so that the program and every Kiro setup stay on the same version.
+
+#### Acceptance Criteria
+
+1. WHEN `ktk update` runs in a git clone that is behind its upstream branch, THE KTK SHALL fast-forward the clone and then refresh every existing setup.
+2. WHERE `--check` is set, THE KTK SHALL print the versions and new commits and change no project file.
+3. IF the clone has local changes or local commits, or the new version needs a newer Node.js, THEN THE KTK SHALL stop with an error and leave the clone unchanged.
+4. IF KTK was not installed from a git clone, THEN THE KTK SHALL print how to update by hand and exit with code 1.
+5. WHERE `--refresh` is set, THE KTK SHALL only rewrite the files of existing setups with the current content and keep the `--deny` option of each setup.
+6. THE KTK SHALL NOT check for updates unless the user runs `ktk update`.

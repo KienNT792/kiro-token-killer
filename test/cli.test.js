@@ -70,8 +70,18 @@ test('install and uninstall through the command line', () => {
   assert.ok(!fs.existsSync(hookFile(cwd)));
 });
 
+test('update --refresh repairs an installed hook', () => {
+  const file = path.join(userHome, '.kiro', 'hooks', 'ktk.json');
+  ktk(['install', '-g', 'kiro']);
+  const expected = fs.readFileSync(file, 'utf8');
+  fs.writeFileSync(file, expected.replace('bin/ktk.js', 'old/ktk.js'));
+  assert.strictEqual(ktk(['update', '--refresh']).status, 0);
+  assert.strictEqual(fs.readFileSync(file, 'utf8'), expected);
+  ktk(['uninstall', '--all']);
+});
+
 test('exit codes and rewrite', () => {
-  for (const args of [['nope'], ['init', '--x'], ['install'], ['install', '-g'], ['install', 'cursor'], ['uninstall'], ['uninstall', '--all', 'kiro']]) assert.strictEqual(ktk(args).status, 1);
+  for (const args of [['nope'], ['init', '--x'], ['install'], ['install', '-g'], ['install', 'cursor'], ['uninstall'], ['uninstall', '--all', 'kiro'], ['update', '--x'], ['update', '--check', '--refresh']]) assert.strictEqual(ktk(args).status, 1);
   for (const args of [['doctor'], ['gain'], ['--help'], ['--version']]) assert.strictEqual(ktk(args).status, 0);
   assert.strictEqual(ktk(['rewrite', 'mvn test']).stdout, 'ktk mvn test\n');
   assert.strictEqual(ktk(['rewrite', 'dir']).stdout, '(unchanged)\n');

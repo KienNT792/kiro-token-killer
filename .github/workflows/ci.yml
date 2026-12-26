@@ -46,6 +46,10 @@ jobs:
           if exist "%USERPROFILE%\.kiro\hooks\ktk.json" exit /b 1
           if exist hooktest\.kiro\hooks\ktk.json exit /b 1
           if exist "%USERPROFILE%\.ktk" exit /b 1
+      - name: Update from a fresh clone of the real repository
+        run: |
+          git clone --quiet "%GITHUB_SERVER_URL%/%GITHUB_REPOSITORY%" "%TEMP%\ktk-clone" || exit /b 1
+          node "%TEMP%\ktk-clone\bin\ktk.js" update || exit /b 1
       - name: Failing Maven build keeps the error and the exit code
         run: |
           mkdir demo\src\main\java

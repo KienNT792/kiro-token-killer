@@ -72,9 +72,18 @@ Rules for every task:
     - Test `global`: `install` writes to `home` and not to `cwd`. `uninstall` with `global` removes both files and keeps another file in `.kiro\steering`. A second `uninstall` logs a line that starts with `nothing to remove`
     - Test a file `.kiro\steering\ktk.md` with the text `mine`: `install` throws an error that contains `not created by ktk` and writes no hook file. `uninstall` logs a line that starts with `kept` and keeps the file
     - Test `uninstallAll` called from a third folder after installs in two projects and globally: all hook files are gone. A file `keep.txt` in `dataDir` is kept. The last log line contains `npm uninstall -g kiro-token-killer`
+    - Test `refresh`: after a global install with `deny` and a project install, `refresh` with the script path `D:\\new\\bin\\ktk.js` writes the new path to both hook files and keeps `--deny` only in the global one. Without any setup it logs a line that starts with `no Kiro setup found`
     - Test that a `projects.json` with the text `{bad` is ignored
     - **Done when:** `node --test test/setup.test.js`
-    - _Requirements: 11.1, 11.2, 11.3, 11.4, 11.6, 11.7, 11.8, 11.9, 11.10_
+    - _Requirements: 11.1, 11.2, 11.3, 11.4, 11.6, 11.7, 11.8, 11.9, 11.10, 13.5_
+  - [x] 2.7 Implement `src/update.js`
+    - **Files:** `src/update.js`, `test/update.test.js`
+    - Copy the code exactly and export `updateClone`
+    - In the tests, create an origin with `git init -b main` in a temp folder, commit a `package.json` with `version` and `engines.node`, and clone it. Pass `-c user.name=t -c user.email=t@example.com` to every `git commit`. Never use the network
+    - Test: a current clone logs `is up to date`. After a new commit with version 1.1.0 in the origin, `check` true logs `update available: 1.0.0 -> 1.1.0` and changes nothing, `check` false changes the clone to 1.1.0 and returns true
+    - Test errors: a changed `package.json` gives `local changes`, a local commit gives `local commits`, `engines.node` `>=99` gives `needs Node.js 99`, a folder without `.git` gives `not a git clone`, a deleted origin gives `git fetch failed`. The clone is unchanged each time
+    - **Done when:** `node --test test/update.test.js`
+    - _Requirements: 13.1, 13.2, 13.3, 13.4_
 
 - [x] 3. Build the modules that use the first group
   - [x] 3.1 Implement `src/filters.js`
@@ -165,10 +174,11 @@ Rules for every task:
     - Test `hook` with stdin `{"tool_input":{"command":"git status"}}`: stdout contains `ktk git status`, exit code 0. With stdin `x`: empty stdout, exit code 0
     - Test `hook` with `KTK_DEBUG` set to `1` and stdin `PAYLOAD`: `hook-debug.log` contains `PAYLOAD`
     - Test `install -g kiro`, `install kiro`, `uninstall -g kiro` and `uninstall --all` in this order: exit code 0 each time, and the hook files exist or are gone as expected
-    - Test exit code 1 for `nope`, `init --x`, `install`, `install cursor`, `uninstall` and `uninstall --all kiro`. Test exit code 0 for `doctor`, `gain`, `--help` and `--version`
+    - Test `update --refresh`: after `install -g kiro`, replace `bin/ktk.js` with `old/ktk.js` in the hook file. The command restores the file, exit code 0
+    - Test exit code 1 for `update --x`, `update --check --refresh`, `nope`, `init --x`, `install`, `install cursor`, `uninstall` and `uninstall --all kiro`. Test exit code 0 for `doctor`, `gain`, `--help` and `--version`
     - Test `rewrite "mvn test"` prints `ktk mvn test`, and `rewrite dir` prints `(unchanged)`
     - **Done when:** `node --test test/cli.test.js`
-    - _Requirements: 3.6, 3.7, 4.1, 4.3, 4.5, 5.1, 10.5, 11.5, 12.1, 12.5_
+    - _Requirements: 3.6, 3.7, 4.1, 4.3, 4.5, 5.1, 10.5, 11.5, 12.1, 12.5, 13.5, 13.6_
   - [x] 6.3 Write the property tests
     - **Files:** `test/properties.test.js`
     - Use the generator from the Testing Strategy. Write one `test(...)` per property
@@ -183,12 +193,13 @@ Rules for every task:
 - [x] 7. Write the user documentation
   - [x] 7.1 Create `README.md`
     - **Files:** `README.md`
-    - Language: English. Sections in this order: What it does, Requirements, Install, Set up Kiro, Commands, Configuration, Supported commands, Troubleshooting, Uninstall
+    - Language: English. Sections in this order: What it does, Requirements, Install, Set up Kiro, Commands, Configuration, Supported commands, Troubleshooting, Update, Uninstall
     - Install: `cd C:\tools\kiro-token-killer`, `npm install -g .`, `ktk doctor`
     - Set up Kiro: select Command Prompt as default terminal profile in Kiro, run `ktk install -g kiro` for all projects or `ktk install kiro` in one project, start a new Kiro session. Kiro IDE older than 1.4.236: add `--deny`
     - Configuration: both JSON examples from the design section Data Models
     - Supported commands: one row per key of `ELIGIBLE` in `src/rewrite.js`
     - Troubleshooting: `hook-debug.log`, `KTK_DEBUG=1`, `KTK_DISABLED=1`, and a warning that logs in `%USERPROFILE%\.ktk` can contain confidential build output
+    - Update: `ktk update --check`, `ktk update`, and `ktk update --refresh` for installations without a git clone
     - Uninstall: `ktk uninstall --all`, then `npm uninstall -g kiro-token-killer`
     - **Done when:** `node -e "const t=require('fs').readFileSync('README.md','utf8');for(const s of ['ktk install -g kiro','ktk uninstall --all','ktk doctor','KTK_DEBUG','npm uninstall -g kiro-token-killer'])if(!t.includes(s))process.exit(1)"`
     - _Requirements: 10.1, 11.1, 12.1_
@@ -203,11 +214,11 @@ Rules for every task:
 
 ```mermaid
 flowchart TD
-  T11[1.1] --> T21[2.1] & T22[2.2] & T23[2.3] & T24[2.4] & T25[2.5] & T26[2.6]
+  T11[1.1] --> T21[2.1] & T22[2.2] & T23[2.3] & T24[2.4] & T25[2.5] & T26[2.6] & T27[2.7]
   T21 --> T31[3.1]
   T24 --> T32[3.2]
   T22 --> T33[3.3] & T34[3.4]
-  T31 & T32 & T33 & T34 & T23 & T25 & T26 --> T4[4]
+  T31 & T32 & T33 & T34 & T23 & T25 & T26 & T27 --> T4[4]
   T4 --> T51[5.1] & T52[5.2] & T53[5.3]
   T51 & T52 & T53 --> T61[6.1] --> T62[6.2] & T63[6.3]
   T62 & T63 --> T71[7.1] --> T8[8]
@@ -217,7 +228,7 @@ flowchart TD
 {
   "waves": [
     { "id": 0, "tasks": ["1.1"] },
-    { "id": 1, "tasks": ["2.1", "2.2", "2.3", "2.4", "2.5", "2.6"] },
+    { "id": 1, "tasks": ["2.1", "2.2", "2.3", "2.4", "2.5", "2.6", "2.7"] },
     { "id": 2, "tasks": ["3.1", "3.2", "3.3", "3.4"] },
     { "id": 3, "tasks": ["4"] },
     { "id": 4, "tasks": ["5.1", "5.2", "5.3"] },

@@ -5,7 +5,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { createContext } = require('../src/context');
-const { install, uninstall, uninstallAll, hookConfig } = require('../src/setup');
+const { install, uninstall, uninstallAll, refresh, hookConfig } = require('../src/setup');
 
 const SCRIPT = 'C:\\k\\bin\\ktk.js';
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'ktk-'));
@@ -87,4 +87,19 @@ test('a damaged project list is ignored', () => {
   fs.writeFileSync(path.join(ctx.dataDir, 'projects.json'), '{bad');
   install(ctx, SCRIPT, {}, () => {});
   assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(ctx.dataDir, 'projects.json'), 'utf8')), [ctx.cwd]);
+});
+
+test('refresh rewrites existing setups and keeps the deny option', () => {
+  const ctx = context();
+  const project = context({ home: ctx.home });
+  install(ctx, SCRIPT, { global: true, deny: true }, () => {});
+  install(project, SCRIPT, {}, () => {});
+  fs.writeFileSync(steeringFile(project.cwd), '# Kiro Token Killer (ktk)\nold');
+  refresh(ctx, 'D:\\new\\bin\\ktk.js', () => {});
+  const command = (root) => JSON.parse(fs.readFileSync(hookFile(root), 'utf8')).hooks[0].action.command;
+  assert.strictEqual(command(ctx.home), 'node "D:/new/bin/ktk.js" hook --deny');
+  assert.strictEqual(command(project.cwd), 'node "D:/new/bin/ktk.js" hook');
+  assert.match(fs.readFileSync(steeringFile(project.cwd), 'utf8'), /inclusion: always/);
+  assert.ok(!fs.existsSync(path.join(ctx.cwd, '.kiro')));
+  assert.match(collect((log) => refresh(context(), SCRIPT, log))[0], /^no Kiro setup found/);
 });

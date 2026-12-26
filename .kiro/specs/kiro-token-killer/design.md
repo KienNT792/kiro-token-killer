@@ -47,8 +47,9 @@ flowchart LR
 | `src/tools.js` | real executable lookup used by the plan | `context`, `java` |
 | `src/native.js` | `tree` and `cat` | `text`, `filters` |
 | `src/setup.js` | `ktk install`, `ktk uninstall` | |
+| `src/update.js` | `ktk update` | |
 | `src/report.js` | `ktk doctor`, `ktk gain` | `context`, `java`, `store` |
-| `src/run.js` | Runner | all of the above except `hook`, `setup`, `report` |
+| `src/run.js` | Runner | all of the above except `hook`, `setup`, `update`, `report` |
 | `src/cli.js` | command dispatch | all |
 
 Create no other source files. Load project modules with relative paths, for example `require('./text')`.
@@ -62,7 +63,7 @@ Create no other source files. Load project modules with relative paths, for exam
 ```json
 {
   "name": "kiro-token-killer",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Shortens command output before Kiro reads it",
   "private": true,
   "license": "UNLICENSED",
@@ -720,7 +721,7 @@ function handleHook(input, { deny, disabled, log }) {
 
 ### src/setup.js
 
-Exports: `install`, `uninstall`, `uninstallAll`, `hookConfig(scriptPath, deny)`, `STEERING`. Imports: `fs`, `path`.
+Exports: `install`, `uninstall`, `uninstallAll`, `refresh`, `hookConfig(scriptPath, deny)`, `STEERING`. Imports: `fs`, `path`.
 
 `hookConfig` returns this object. `<script>` is `scriptPath` with `/` instead of `\`. With `deny`, the command ends with ` hook --deny`.
 
@@ -806,6 +807,19 @@ function install(ctx, scriptPath, { global, deny, dryRun }, log) {
   }
 }
 
+// Rewrites every existing setup with the current content. Keeps the --deny option of each setup.
+function refresh(ctx, scriptPath, log) {
+  let found = 0;
+  for (const root of new Set([ctx.home, ctx.cwd, ...readProjects(ctx)])) {
+    const current = read(path.join(root, '.kiro', FILES[0].rel));
+    if (current === null || !current.includes(FILES[0].marker)) continue;
+    found++;
+    const options = { global: root === ctx.home, deny: / hook --deny"/.test(current), dryRun: false };
+    try { install({ ...ctx, cwd: root }, scriptPath, options, log); } catch (e) { log(`skipped ${root}: ${e.message}`); }
+  }
+  if (found === 0) log('no Kiro setup found; run "ktk install -g kiro"');
+}
+
 // Removes the ktk files below root. Returns the number of files found.
 function removeFrom(root, dryRun, log) {
   let found = 0;
@@ -852,6 +866,51 @@ function uninstallAll(ctx, { dryRun }, log) {
 }
 ```
 
+### src/update.js
+
+Export: `updateClone`. The tests pass `'git'` as first argument, `cli.js` passes the path found by `which`. **Copy exactly:**
+
+```js
+const fs = require('fs');
+const path = require('path');
+const { spawnSync } = require('child_process');
+
+const REINSTALL = 'download the new version, run "npm install -g ." in its folder, then "ktk update --refresh"';
+
+// Runs one git command in root and returns its trimmed output. Throws with the git message on failure.
+function runGit(git, root, args) {
+  const res = spawnSync(git, args, {
+    cwd: root, encoding: 'utf8', windowsHide: true, timeout: 120000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+  });
+  if (res.error) throw new Error(`git ${args[0]} failed: ${res.error.message}`);
+  if (res.status !== 0) throw new Error(`git ${args[0]} failed: ${res.stderr.trim() || `exit code ${res.status}`}`);
+  return res.stdout.trim();
+}
+
+// Updates the git clone in root with a fast-forward. Returns true when files changed.
+function updateClone(git, root, { check }, log) {
+  if (!fs.existsSync(path.join(root, '.git'))) throw new Error(`${root} is not a git clone; ${REINSTALL}`);
+  const run = (...args) => runGit(git, root, args);
+  const versionAt = (rev) => JSON.parse(run('show', `${rev}:package.json`));
+  run('fetch', '--quiet');
+  const target = run('rev-parse', '@{upstream}');
+  const behind = Number(run('rev-list', '--count', `HEAD..${target}`));
+  const current = versionAt('HEAD');
+  if (behind === 0) { log(`ktk ${current.version} is up to date`); return false; }
+  const next = versionAt(target);
+  log(`${check ? 'update available' : 'updating'}: ${current.version} -> ${next.version}, ${behind} new commits`);
+  log(run('log', '--format=  %h %s', '--max-count=20', `HEAD..${target}`));
+  if (check) return false;
+  const needed = Number(/\d+/.exec(next.engines.node)[0]);
+  if (Number(process.versions.node.split('.')[0]) < needed) throw new Error(`the new version needs Node.js ${needed} or later; nothing was changed`);
+  if (run('status', '--porcelain', '--untracked-files=no')) throw new Error(`${root} has local changes; nothing was changed`);
+  if (run('rev-list', '--count', `${target}..HEAD`) !== '0') throw new Error(`${root} has local commits; nothing was changed`);
+  run('merge', '--ff-only', '--quiet', target);
+  log(`updated to ${next.version}`);
+  return true;
+}
+```
+
 ### src/report.js
 
 Exports: `doctorLines(ctx)` and `gainLines(ctx)`. Both return `string[]`.
@@ -890,6 +949,7 @@ Export: `main(argv, ctx = createContext())`, async, returns the exit code. `cmd 
 | `rewrite` | print `rewrite(args.join(' '))`, or `(unchanged)` when it is `null` | 0 |
 | `doctor`, `gain` | print the lines | 0 |
 | `install`, `uninstall` | `setup(cmd, args, ctx)`, see below | 0 |
+| `update` | `update(args, ctx)`, see below | 0, or from the refresh process |
 | `init` | same as `install kiro`: `setup('install', ['kiro', ...args], ctx)` | 0 |
 | `raw` | `raw(args, ctx)` | from the command |
 | anything else | `run(cmd, args, ctx)` | from the tool |
@@ -903,7 +963,7 @@ Except for `hook`, catch every error, write `ktk: <message>\n` to stderr and ret
 3. Call `handleHook(input, { deny: args.includes('--deny'), disabled: ctx.env.KTK_DISABLED === '1', log: (t) => debugLog(ctx, t) })`.
 4. Write `stdout` and `stderr` of the result and return `code`.
 
-`flags` and `setup`, **copy exactly:**
+`flags`, `setup` and `update`, **copy exactly:**
 
 ```js
 function flags(args, allowed) {
@@ -933,6 +993,21 @@ function setup(action, args, ctx) {
   else uninstall(ctx, options, log);
   return 0;
 }
+
+function update(args, ctx) {
+  const has = flags(args, ['--check', '--refresh']);
+  if (args.length > 1) throw new Error('usage: ktk update [--check | --refresh]');
+  const root = path.resolve(__dirname, '..');
+  const script = path.join(root, 'bin', 'ktk.js');
+  const log = (line) => process.stdout.write(`${line}\n`);
+  if (has('--refresh')) { require('./setup').refresh(ctx, script, log); return 0; }
+  const git = require('./context').which(ctx, 'git');
+  if (!git) throw new Error('git not found; run "ktk doctor"');
+  if (!require('./update').updateClone(git, root, { check: has('--check') }, log)) return 0;
+  // A new process, so that the new code writes the setup files.
+  const res = require('child_process').spawnSync(process.execPath, [script, 'update', '--refresh'], { cwd: ctx.cwd, env: ctx.env, stdio: 'inherit', windowsHide: true });
+  return res.status === null ? 1 : res.status;
+}
 ```
 
 Load modules inside the branch that needs them, so that `ktk hook` starts fast. Never call `process.exit()`, because it can cut off output. `bin/ktk.js` sets `process.exitCode`.
@@ -950,12 +1025,14 @@ ktk - Kiro Token Killer
   ktk uninstall kiro         remove the setup from this project
   ktk uninstall -g kiro      remove the setup for all projects of this user
   ktk uninstall --all        remove every setup and all ktk data
+  ktk update                 get the newest version and refresh every setup
   ktk doctor                 show detected tools
   ktk gain                   show estimated savings
   ktk hook [--deny]          used by Kiro, reads JSON from stdin
 
 install options: --deny (block instead of rewrite), --dry-run (write nothing)
 uninstall options: --dry-run (remove nothing)
+update options: --check (only show what is new), --refresh (only refresh every setup)
 
 tools: git mvn gradle npm ng jest vitest tsc eslint prettier pytest mypy ruff pip ls tree cat find grep rg
 ```
