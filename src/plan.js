@@ -60,6 +60,12 @@ function nodeTool(name, args, tools) {
   return exe ? { exe, args } : { exe: tools.path('npx'), args: [name, ...args] };
 }
 
+// Skips the same folders as rg, unless the search names one of them.
+function grepExcludes(args) {
+  if (args.some((a) => /(^|[\\/])(\.git|node_modules)([\\/]|$)/.test(a))) return [];
+  return ['--exclude-dir=.git', '--exclude-dir=node_modules'];
+}
+
 function plan(name, args, tools) {
   const noglob = { MSYS: 'noglob' };
   const utf8 = { PYTHONIOENCODING: 'utf-8' };
@@ -89,7 +95,7 @@ function plan(name, args, tools) {
     case 'ruff': return { exe: tools.path('ruff'), args, filter: 'lint', live: isWatch(args) };
     case 'ls': return { exe: tools.unix('ls'), args, filter: 'ls' };
     case 'find': return { exe: tools.unix('find'), args, filter: 'find', env: noglob };
-    case 'grep': return { exe: tools.unix('grep'), args, filter: 'search', env: noglob };
+    case 'grep': return { exe: tools.unix('grep'), args: [...grepExcludes(args), ...args], filter: 'search', env: noglob };
     case 'rg': return { exe: tools.path('rg'), args: ['--line-number', '--no-heading', '--color=never', ...args], filter: 'search' };
     default: throw new Error(`unsupported command "${name}"; use "ktk raw ${name} ..."`);
   }

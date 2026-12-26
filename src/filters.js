@@ -16,7 +16,7 @@ const DROP = {
     /- Generating|Building\.\.\./, /^> /,
   ] },
   jsTest: { max: 150, patterns: [
-    /^\s*$/, /^> /, /^\s*[✓✔√]/, /^\s*PASS\s/, /(INFO|DEBUG) \[/, /^\s*at .*(node_modules|node:internal|\(<anonymous>\)$)/,
+    /^\s*$/, /^> /, /^\s*[✓✔√]/, /Building\.\.\./, /^\s*(Initial|Lazy) chunk files/, /\|\s+[\d.]+ (bytes|[kM]B) \|/, /^\s+\| Initial total/, /^\s*PASS\s/, /(INFO|DEBUG) \[/, /^\s*at .*(node_modules|node:internal|\(<anonymous>\)$)/,
     /^(?!\s*All files).*\|\s+100 \|\s+100 \|\s+100 \|\s+100 \|/, // fully covered files
   ] },
   lint: { max: 150, patterns: [/^\s*$/, /^> /] },
