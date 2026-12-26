@@ -62,9 +62,11 @@ function execute(spec, ctx, masker) {
     });
     let done = false;
     let lastData = 0;
+    let timer = null;
     const end = (code) => {
       if (done) return;
       done = true;
+      clearTimeout(timer); // a waiting timer would delay the end of ktk
       for (const l of live) l.end();
       if (notice(counts)) process.stdout.write(`${notice(counts)}\n`);
       resolve({ code, buffer: collector.toBuffer() });
@@ -77,13 +79,14 @@ function execute(spec, ctx, masker) {
     child.on('exit', (code) => {
       const wait = () => {
         if (done) return;
-        if (Date.now() - lastData < GRACE) { setTimeout(wait, GRACE / 4); return; }
+        if (Date.now() - lastData < GRACE) { timer = setTimeout(wait, GRACE / 4); return; }
         child.stdout.destroy();
         child.stderr.destroy();
         end(code === null ? 1 : code);
       };
-      lastData = Math.max(lastData, Date.now());
-      setTimeout(wait, GRACE / 4);
+      if (done) return;
+      lastData = Date.now();
+      timer = setTimeout(wait, GRACE / 4);
     });
   });
 }
