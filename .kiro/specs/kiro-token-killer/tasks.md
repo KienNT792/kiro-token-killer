@@ -51,7 +51,7 @@ Rules for every task:
     - Follow the function table in the design
     - Test `which`: a PATH with a folder ending in `Microsoft\WindowsApps` that contains `python.exe` gives `null` for `python`. A folder with `npm` and `npm.cmd` gives `npm.cmd`. A relative PATH entry is ignored
     - Test `gitRoot` and `unixTool` with a temp folder that contains `cmd\git.exe` and `usr\bin\ls.exe`
-    - Test `loadConfig`: user file `{"java":17,"maven":{"settings":"s"}}` with a leading `\uFEFF` and project file `{"java":"8","maven":{"home":"evil"}}` give `{ java: 8, maven: { settings: 's' }, jdks: {} }`
+    - Test `loadConfig`: user file `{"java":17,"maven":{"settings":"s"}}` with a leading `\uFEFF` and project file `{"java":"8","maven":{"home":"evil"}}` give `{ java: 8, mode: 'filter', maven: { settings: 's' }, jdks: {} }`. With `"mode":"mask-only"` in the project file the mode is `mask-only`, with `"mode":"off"` it is `filter`
     - Test `readJson`: a file with the text `{bad` gives `{}`
     - **Done when:** `node --test test/context.test.js`
     - _Requirements: 4.4, 10.1, 10.2, 10.3_
@@ -146,7 +146,7 @@ Rules for every task:
     - Test `tree(dir, ['-L', '1', 'src']).text`: `src\n  a.js`. A missing folder throws
     - Test `cat(dir, ['src/a.js']).text`: `a\n\n\nb`. `z.bin` gives `[binary file, 3 bytes]`. A missing file throws an error that contains `ENOENT`
     - Test `cat` with the text `đơn hàng` saved as UTF-16 LE, UTF-16 BE and UTF-8, each with a byte order mark: the output is `đơn hàng`
-    - Test `cat` with a file of 450 lines: the last output line is `[ktk: lines 241-290 of 450 hidden; show them: ktk cat f 241-290]` for the file name `f`
+    - Test `cat` with a file of 450 lines: the last output line is `[ktk: lines 401-450 of 450 hidden; show them: ktk cat f 401-450]` for the file name `f`
     - Test `cat(dir, ['f', '3-4'])`: prints lines 3 and 4 and `[ktk: lines 3-4 of 450]`
     - Test `dir`: with three `.java` files in `src/main/java/com/acme/a`, two in `src/main/java/com/acme/b` and one in `target`, `dir(root, ['/s', '/b', '*.java'])` returns code 0, prints `src/main/java/com/acme/` exactly once and ends with `[ktk: skipped folders: target]`. A pattern without match returns code 1 and `File Not Found`
     - **Done when:** `node --test test/native.test.js`
@@ -164,10 +164,11 @@ Rules for every task:
   - [x] 5.3 Implement `src/report.js`
     - **Files:** `src/report.js`, `test/report.test.js`
     - Follow the tables in the design
-    - Test `doctorLines` with an empty environment: 16 lines, the line for `git` ends with `NOT FOUND`
+    - Test `doctorLines` with an empty environment: 17 lines, the line for `git` ends with `NOT FOUND`
     - Test `gainLines`: without data `['no data yet']`. With `mvn` 4000 raw and 400 out bytes, and `git` 400 raw and 400 out bytes: 4 rows, order header, `git`, `mvn`, `TOTAL`. The `mvn` row ends with `90%`, the `TOTAL` row ends with `82%`
+    - Test `recoveryLines`: a shortened `mvn` run, the same key one minute later, a shortened `git` run and one `show` give 3 commands, 2 shortened outputs and 2 fetched again. Without data `['no data yet']`
     - **Done when:** `node --test test/report.test.js`
-    - _Requirements: 12.1, 12.3, 12.4_
+    - _Requirements: 12.1, 12.3, 12.4, 12.7_
 
 - [x] 6. Connect everything
   - [x] 6.1 Implement `src/run.js`
@@ -175,14 +176,17 @@ Rules for every task:
     - Copy the file exactly
     - Test `compose(raw, code, filter, args, save)` with `save` returning `k7f3`:
       - `'  \n'`, 1, `generic`, `[]` gives `''`
-      - `'[INFO] x\n'`, 0, `maven`, `['test']` gives `ok`
-      - `'[INFO] x\n'`, 1, `maven`, `['test']` gives `[INFO] x`
+      - 200 lines `[INFO] xxxx`, 0, `maven`, `['test']` gives `ok`
+      - `'[INFO] x\n'`, 0, `maven`, `['test']` gives `[INFO] x`, because short output is not filtered
       - `'boom\n'`, 1, `generic`, `[]` gives `boom`
-      - `'PASS a\nboom\n'`, 1, `jsTest`, `[]` gives `boom`, line break, `[ktk: full log: ktk show k7f3 raw]`
+      - 200 lines `PASS aaaa` and `boom`, 1, `jsTest`, `[]` gives `boom`, line break, `[ktk: full log: ktk show k7f3 raw]`
       - the same call with `save` returning `null` gives `boom`, line break, `[ktk: full output could not be saved]`
       - 700 lines `line 1` to `line 700`, 0, `generic`, `[]` ends with `[ktk: lines 121-620 of 700 hidden; show them: ktk show k7f3 121-620]`
-    - **Done when:** `node --test test/run.test.js`
-    - _Requirements: 5.1, 5.2, 5.3, 5.4, 5.5, 5.7, 10.5, 12.2, 12.3, 12.6_
+    - Create `test/evidence.test.js` with `compose` and logs of more than 300 noise lines around one error. For a Maven compile error, a Maven assertion, a Gradle compile error, a Jest diff, a pytest assertion and an Angular template error, every fact needed to fix it is in the output
+    - Test there: a diff of 390 added lines and a search with 350 matches lose nothing. A diff of 619 lines ends its first page at line 500 and names the files on the next page
+    - Test there: 60 Maven tests with the same error print it once and name all tests. 40 tests with different errors print 10 errors and list the other 30
+    - **Done when:** `node --test test/run.test.js test/evidence.test.js`
+    - _Requirements: 5.1, 5.2, 5.3, 5.4, 5.5, 5.7, 5.14, 6.11, 6.12, 10.5, 12.2, 12.3, 12.6_
   - [x] 6.2 Implement `src/cli.js`
     - **Files:** `src/cli.js`, `test/cli.test.js`
     - Follow the command table. Copy the help text exactly
@@ -191,17 +195,19 @@ Rules for every task:
     - Test a batch file: write `gradlew.bat` with the lines `@echo off`, `echo error: %*`, `exit /b 3`, joined with `\r\n`. Run `ktk gradle test "a b"` (three arguments: `gradle`, `test`, `a b`). Exit code is 3, stdout contains `"a b"` with the quotes, and `--console=plain`
     - Test the same batch file with `KTK_DISABLED` set to `1`: exit code is 3
     - Test `gradle test` with the extra argument `%PATH%`: exit code 1, stderr contains `not supported for batch files`
-    - Test `dir /s /b *.java` with 230 files in two packages below `src/main/java/com/acme`: the last line names a `ktk show` command. Running it prints first `src/main/java/com/acme/` and last a line that starts with `[ktk: lines`. `show zzzz` gives exit code 1
+    - Test `dir /s /b *.java` with 430 files in two packages below `src/main/java/com/acme`: the last line names a `ktk show` command. Running it prints first `src/main/java/com/acme/` and last a line that starts with `[ktk: lines`. `show zzzz` gives exit code 1
     - Test `hook` with stdin `{"tool_input":{"command":"git status"}}`: stdout contains `ktk git status`, exit code 0. With stdin `x`: empty stdout, exit code 0
     - Test `hook` with `KTK_DEBUG` set to `1` and stdin `PAYLOAD`: `hook-debug.log` contains `PAYLOAD`
     - Test `install -g kiro`, `install kiro`, `uninstall -g kiro` and `uninstall --all` in this order: exit code 0 each time, and the hook files exist or are gone as expected
     - Test `update --refresh`: after `install -g kiro`, replace `bin/ktk.js` with `old/ktk.js` in the hook file. The command restores the file, exit code 0
     - Test exit code 1 for `update --x`, `update --check --refresh`, `nope`, `init --x`, `install`, `install cursor`, `uninstall` and `uninstall --all kiro`. Test exit code 0 for `doctor`, `gain`, `--help` and `--version`
     - Test masking: `cat .env` with `DB_PASSWORD=Zx9!demoPass` prints `DB_PASSWORD=[MASKED:password]` and ends with `[ktk: masked password x1]`. After `cat` of a 500 line file with that value and `hook` with `KTK_DEBUG` set to `1` and that value in the command, no file in the user data folder contains `demoPass`. With `{bad` in `masking.json`, `cat .env` gives exit code 1 and empty stdout
+    - Test `.ktk.json` with `{"mode":"mask-only"}`: `cat` of a 500 line file prints all lines, and a password in it is masked
+    - Test a batch file that starts a detached process which inherits its output and runs for 60 seconds: `ktk gradle test` ends within 15 seconds with the exit code of the batch file
     - Test masking of a batch file that prints `error: password=demo-7 phone=0901234567` and exits with 3, of `raw node -e ...` that prints a password to stdout and a phone number to stderr, and of `git diff --cached`
     - Test `rewrite "mvn test"` prints `ktk mvn test`, and `rewrite dir` prints `(unchanged)`
     - **Done when:** `node --test test/cli.test.js`
-    - _Requirements: 3.6, 3.7, 4.1, 5.9, 5.10, 5.11, 4.3, 4.5, 5.1, 10.5, 11.5, 12.1, 12.5, 13.5, 13.6, 14.2, 14.7, 14.8_
+    - _Requirements: 3.6, 3.7, 4.1, 5.9, 5.10, 5.11, 4.3, 4.5, 5.1, 10.5, 11.5, 12.1, 12.5, 13.5, 13.6, 14.2, 14.7, 14.8, 5.15, 10.6_
   - [x] 6.3 Write the property tests
     - **Files:** `test/properties.test.js`
     - Use the generator from the Testing Strategy. Write one `test(...)` per property

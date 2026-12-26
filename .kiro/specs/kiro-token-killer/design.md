@@ -65,7 +65,7 @@ Create no other source files. Load project modules with relative paths, for exam
 ```json
 {
   "name": "kiro-token-killer",
-  "version": "0.7.0",
+  "version": "1.0.0-rc.1",
   "description": "Shortens command output before Kiro reads it",
   "private": true,
   "license": "UNLICENSED",
@@ -154,7 +154,7 @@ Used by `filters.js` and `native.js`. A tree is used because Java paths repeat l
 const { clip, limit } = require('./text');
 
 const NOISE_DIRS = ['node_modules', '.git', 'target', 'build', 'dist', '.gradle', '.angular', '__pycache__', '.venv'];
-const MAX_LINES = 200;
+const MAX_LINES = 400;
 
 const isNoise = (p) => p.split(/[\\/]/).some((part) => NOISE_DIRS.includes(part));
 
@@ -211,7 +211,7 @@ function paths(raw, args, toLines) {
   const res = showPaths(kept);
   const notes = [...messages.slice(0, 10)];
   if (res.isTree) notes.push(`[ktk: ${kept.length} paths as a tree]`);
-  if (kept.length < all.length) notes.push(`[ktk: ${all.length - kept.length} paths hidden in build or dependency folders]`);
+  if (kept.length < all.length) notes.push(`[ktk: ${all.length - kept.length} paths skipped in build or dependency folders; name the folder to list it]`);
   return { ...res, text: [res.text, ...notes].filter(Boolean).join('\n') };
 }
 
@@ -242,14 +242,14 @@ const DROP = {
     /^\s*$/, /^[\u2801-\u28FF]/, /^\s*(Initial|Lazy) chunk files/, /\.(js|css)\s+\|/, /^\s*\|(?!\s*Initial total)/,
     /- Generating|Building\.\.\./, /^> /,
   ] },
-  jsTest: { max: 150, patterns: [
+  jsTest: { max: 250, patterns: [
     /^\s*$/, /^> /, /^\s*[✓✔√]/, /Building\.\.\./, /^\s*(Initial|Lazy) chunk files/, /\|\s+[\d.]+ (bytes|[kM]B) \|/, /^\s+\| Initial total/, /^\s*PASS\s/, /(INFO|DEBUG) \[/, /^\s*at .*(node_modules|node:internal|\(<anonymous>\)$)/,
     /^(?!\s*All files).*\|\s+100 \|\s+100 \|\s+100 \|\s+100 \|/, // fully covered files
   ] },
   lint: { max: 150, patterns: [/^\s*$/, /^> /] },
-  pytest: { max: 150, patterns: [
+  pytest: { max: 250, patterns: [
     /^(platform |cachedir:|rootdir:|configfile:|plugins:|collecting |collected )/,
-    /^[\w/\\.-]+\.py [.sx]+\s*(\[\s*\d+%\])?$/, / PASSED(\s|$)/,
+    /^([\w/\\.-]+\.py )?[.sxXFE]+\s*\[\s*\d+%\]$/, /^[\w/\\.-]+\.py [.sx]+$/, / PASSED(\s|$)/,
     /^\S+\.py\s+\d+\s+0(\s+\d+\s+0)?\s+100%$/, // fully covered files
   ] },
   pip: { max: 80, patterns: [
@@ -258,6 +258,56 @@ const DROP = {
   ls: { max: 120, patterns: [/^\s*$/, /^total /] },
   generic: { max: 200, patterns: [] },
 };
+
+const MAX_FAILURES = 10; // failures printed with details
+
+// Prints test names as "OrderTest: a, b, c x12" in lines of moderate length. x12: parameter sets.
+function nameLines(names) {
+  const classes = new Map();
+  for (const full of names) {
+    const name = full.replace(/(\w)\s*[[({].*$/, '$1');
+    const m = /^(.*[.\\/:> ])?([^.\\/:> ]+)$/.exec(name) || [0, '', name];
+    const owner = (m[1] || '').replace(/[.:> ]+$/, '');
+    classes.set(owner, [...(classes.get(owner) || []), m[2]]);
+  }
+  const out = [];
+  for (const [owner, tests] of classes) {
+    let line = `  ${owner ? `${owner}: ` : ''}`;
+    for (const test of [...new Set(tests)]) {
+      const count = tests.filter((t) => t === test).length;
+      const t = count > 1 ? `${test} x${count}` : test;
+      if (line.length > 200) { out.push(line); line = '    '; }
+      line += `${line.endsWith(' ') ? '' : ', '}${t}`;
+    }
+    out.push(line);
+  }
+  return out;
+}
+
+// items: lines, or failures as { name, key, lines }. Failures with the same key have the same cause:
+// the first one is printed, the others are named. Returns { lines, dropped } where dropped holds the names
+// of failures behind the limit, which are not mentioned at all.
+function groupFailures(items) {
+  const groups = new Map();
+  for (const it of items) {
+    if (typeof it === 'string') continue;
+    if (!groups.has(it.key)) groups.set(it.key, []);
+    groups.get(it.key).push(it);
+  }
+  // The most frequent errors are the most useful ones.
+  const shown = new Set([...groups.entries()].sort((a, b) => b[1].length - a[1].length).slice(0, MAX_FAILURES).map(([key]) => key));
+  const lines = [];
+  const dropped = [];
+  for (const it of items) {
+    if (typeof it === 'string') { lines.push(it); continue; }
+    if (!shown.has(it.key)) { dropped.push(it.name); continue; }
+    const group = groups.get(it.key);
+    if (group[0] !== it) continue;
+    lines.push(...it.lines);
+    if (group.length > 1) lines.push(`[ktk: the same error in ${group.length - 1} more tests:]`, ...nameLines(group.slice(1).map((g) => g.name)));
+  }
+  return { lines, dropped };
+}
 
 const dropFilter = ({ max, patterns }) => (raw) =>
   finish(toLines(raw).filter((l) => !patterns.some((p) => p.test(l))), max);
@@ -281,7 +331,56 @@ function pytest(raw) {
     internal = false;
     return true;
   });
-  return dropFilter(DROP.pytest)(lines.join('\n'));
+  return dropFilter(DROP.pytest)(shortenSections(lines).join('\n'));
+}
+
+// One section per failed test: "____ test_name ____", source code, "> failing line", "E  message", "file:line: Error".
+function shortenSections(lines) {
+  const items = [];
+  const summary = new Map(); // test without parameters -> its summary lines
+  let section = null;
+  let source = []; // source lines in front of the failing line
+  const flush = (keep) => {
+    if (source.length > keep) section.lines.push('    …');
+    section.lines.push(...source.slice(source.length - Math.min(keep, source.length)));
+    source = [];
+  };
+  for (const l of lines) {
+    const head = /^_{3,} (.+?) _{3,}$/.exec(l);
+    if (head || /^={3,} /.test(l)) {
+      if (section) flush(3);
+      section = head && { name: head[1], key: l, lines: [l] };
+      items.push(section || l);
+      continue;
+    }
+    if (section) {
+      if (/^( {4}|\s*$)/.test(l)) { source.push(l); continue; }
+      flush(/^>/.test(l) ? 3 : 20);
+      section.lines.push(l);
+      if (/^\S+:\d+: \w/.test(l)) section.key = l; // the last location is where the error was raised
+      continue;
+    }
+    const failed = /^(FAILED|ERROR) ([^[]+)(\[|$)/.exec(l.replace(/ - .*$/, ''));
+    if (failed) {
+      if (!summary.has(failed[2])) { summary.set(failed[2], []); items.push({ key: `summary ${failed[2]}`, summary: failed[2], lines: [] }); }
+      summary.get(failed[2]).push(l);
+      continue;
+    }
+    items.push(l);
+  }
+  if (section) flush(3);
+  // Many parameter sets of one test: the first three are enough.
+  const flat = items.map((it) => {
+    if (!it.summary) return it;
+    const all = summary.get(it.summary);
+    return all.length <= 5 ? all : [...all.slice(0, 3), `[ktk: ${all.length - 3} more parameter sets of ${it.summary}]`];
+  }).flat();
+  const res = groupFailures(flat);
+  if (res.dropped.length) {
+    const at = res.lines.findIndex((l) => /^={3,} short test summary/.test(l));
+    res.lines.splice(at < 0 ? res.lines.length : at, 0, `[ktk: ${res.dropped.length} more failures with other errors, see the summary]`);
+  }
+  return res.lines;
 }
 
 const pip = (raw, args) => (args.includes('list') || args.includes('show')
@@ -292,6 +391,7 @@ function maven(raw, args) {
   if (args.some((a) => /^(-X|--debug)$/.test(a)) || !args.some((a) => LIFECYCLE.test(a))) return finish(toLines(raw), 200);
   const out = [];
   const warnings = new Set();
+  let failure = null;
   let trace = -1; // -1: outside a failure block, otherwise remaining lines to keep
   let reactor = false;
   let compilationSeen = false;
@@ -305,13 +405,19 @@ function maven(raw, args) {
       if (/^(\[|\d{4}-)/.test(l)) appFailure = 0;
       else { if (/[^*\s]/.test(l)) { out.push(l); appFailure--; } continue; }
     }
-    if (/<<< (FAILURE|ERROR)!/.test(l)) { out.push(l); trace = 20; continue; }
+    if (/<<< (FAILURE|ERROR)!/.test(l)) {
+      const name = (/^\[ERROR\]\s+(?:Tests run:.*)?(\S*)/.exec(l) || [0, ''])[1];
+      failure = { name, key: '', lines: [l] };
+      out.push(failure);
+      trace = 20;
+      continue;
+    }
     if (trace >= 0) {
       if (/^\[(INFO|WARNING|ERROR)\]/.test(l)) trace = -1; // fall through to the normal rules
       else {
         if (l.trim() && !FRAMEWORK.test(l)) {
-          if (trace > 0) { out.push(l); trace--; }
-          else if (/^Caused by: /.test(l)) out.push(l);
+          if (trace > 0) { failure.lines.push(l); trace--; }
+          else if (/^Caused by: /.test(l)) failure.lines.push(l);
         }
         continue;
       }
@@ -342,7 +448,34 @@ function maven(raw, args) {
     if (/^\[INFO\] -+$/.test(l) || /^\[INFO\]\s*$/.test(l)) continue;
     if (reactor || /BUILD (SUCCESS|FAILURE)|Total time:|Tests run: \d+, Failures: \d+, Errors: \d+, Skipped: \d+\s*$|Building (jar|war):/.test(l)) out.push(l);
   }
-  return finish(out, 150, 500);
+  return finish(mavenFailures(out), 250, 500);
+}
+
+function mavenFailures(out) {
+  for (const f of out) {
+    if (typeof f === 'string') continue;
+    // The same message at the same place of the project's code.
+    const place = f.lines.findIndex((l) => /^\s+at /.test(l));
+    f.key = f.name ? f.lines.slice(1, place < 0 ? undefined : place + 1).join('\n') || f.lines[0] : f.lines[0];
+  }
+  const { lines, dropped } = groupFailures(out);
+  const from = lines.findIndex((l) => /^\[ERROR\] (Failures|Errors):\s*$/.test(l));
+  if (from < 0) return dropped.length ? [...lines, `[ktk: ${dropped.length} more tests failed with other errors:]`, ...nameLines(dropped)] : lines;
+  const to = lines.findIndex((l, i) => i > from && /Tests run: \d+, Failures:/.test(l));
+  // The summary repeats every failure in one line. It is needed only when failures were left out above.
+  if (dropped.length > 0 && to > 0) {
+    // "[ERROR]   ATest.adds:12 message" belongs to a dropped "com.acme.ATest.adds". A message can have several lines.
+    const wanted = new Set(dropped.map((n) => n.split('.').slice(-2).join('.')));
+    let keep = true;
+    const rest = lines.slice(from, to).filter((l) => {
+      const m = /^\[ERROR\]\s{2,}([\w$]+\.[\w$]+)/.exec(l);
+      if (m) keep = wanted.has(m[1]);
+      else if (/^\[ERROR\] (Failures|Errors):/.test(l)) { keep = true; return false; }
+      return keep;
+    });
+    lines.splice(from, to - from, `[ktk: ${dropped.length} more failures with other errors:]`, ...rest);
+  } else if (out.filter((o) => typeof o !== 'string').length > 5 && to > 0) lines.splice(from, to - from);
+  return lines;
 }
 
 function mavenTree(raw) {
@@ -392,9 +525,30 @@ function gradle(raw, args) {
     seen.add(l.trim());
     out.push(l);
   }
-  const res = finish(out, 150, 500);
-  if (hiddenMessage) res.text += '\n[ktk: Gradle hides assertion messages; add -i to see them]';
+  const res = finish(gradleFailures(out), 250, 500);
+  if (hiddenMessage) res.note = '[ktk: Gradle hides assertion messages; add -i to see them]';
+  if (res.note) res.text += `\n${res.note}`;
   return res;
+}
+
+// "OrderTest > adds() FAILED" is followed by indented lines with the error.
+function gradleFailures(out) {
+  const items = [];
+  let failure = null;
+  for (const l of out) {
+    const m = /^(\S.* > .+) FAILED$/.exec(l);
+    if (m) { failure = { name: m[1], key: l, lines: [l] }; items.push(failure); continue; }
+    if (failure && /^\s+\S/.test(l)) {
+      failure.lines.push(l);
+      failure.key = failure.lines.slice(1).join('\n');
+      continue;
+    }
+    failure = null;
+    items.push(l);
+  }
+  const { lines, dropped } = groupFailures(items);
+  if (dropped.length) lines.push(`[ktk: ${dropped.length} more tests failed with other errors:]`, ...nameLines(dropped));
+  return lines;
 }
 
 function gitStatus(raw) {
@@ -414,27 +568,34 @@ function gitLog(raw, args) {
   return res;
 }
 
+// Source code is never shortened, only divided into pages. Lines are cut at 2000 characters.
+const SOURCE_LINES = 500;
 const LOCK_FILE = /(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|poetry\.lock|uv\.lock)"?$/;
 
+// Prints diffs unchanged. Only the changes in lock files are hidden.
 function gitDiff(raw) {
-  const full = [];
-  const keep = [];
-  let max = Infinity; // no limit before the first file header
+  const full = toLines(raw);
+  if (full[full.length - 1] === '') full.pop();
+  let lock = false;
   let count = 0;
-  for (const l of toLines(raw)) {
-    const header = /^diff --(git|cc|combined) /.test(l);
-    if (header) { count = 0; max = LOCK_FILE.test(l) ? 10 : 150; }
-    else if (max !== Infinity && /^(index |similarity |dissimilarity )/.test(l)) continue;
-    else count++;
-    full.push(l);
-    keep.push(count <= max);
-  }
-  if (full[full.length - 1] === '') { full.pop(); keep.pop(); }
-  return clip(full, limit(keep, 500), 300);
+  const keep = full.map((l) => {
+    if (/^diff --(git|cc|combined) /.test(l)) { lock = LOCK_FILE.test(l); count = 0; }
+    return !lock || count++ < 10;
+  });
+  const shown = limit(keep, SOURCE_LINES, true);
+  const res = clip(full, shown, 2000);
+  // Names the files behind the last shown line, so that none is overlooked.
+  const later = full.filter((l, i) => !shown[i] && /^diff --(git|cc|combined) /.test(l)).map((l) => l.replace(/^diff --\w+ (a\/.* b\/)?/, ''));
+  if (later.length) res.text += `\n[ktk: ${later.length} more files in the hidden lines: ${later.slice(0, 20).join(', ')}${later.length > 20 ? ', …' : ''}]`;
+  return res;
 }
 
-// File content printed by "git show <revision>:<path>".
-const content = (raw) => finish(toLines(raw), 400, 500, true);
+// File content printed by "git show <revision>:<path>" and "git blame".
+function content(raw) {
+  const lines = toLines(raw);
+  if (lines[lines.length - 1] === '') lines.pop();
+  return clip(lines, limit(lines.map(() => true), SOURCE_LINES, true), 2000);
+}
 
 // Prints each file name once, followed by its matches as "<line>:<text>".
 function search(raw, args) {
@@ -447,19 +608,18 @@ function search(raw, args) {
   const files = new Map();
   for (const m of matches) files.set(m[1], [...(files.get(m[1]) || []), `${m[2]}:${m[3]}`]);
   let full = kept;
-  let keep = kept.map(() => true);
   if (matches.length === kept.length && matches.length > files.size) {
     const grouped = [];
-    const flags = [];
     for (const [file, hits] of files) {
       grouped.push(file.replace(/\\/g, '/').replace(/^\.\/(?=.)/, ''));
-      flags.push(true);
-      hits.forEach((hit, i) => { grouped.push(` ${hit}`); flags.push(i < 10); });
+      for (const hit of hits) grouped.push(` ${hit}`);
     }
-    if (grouped.join('\n').length < kept.join('\n').length) { full = grouped; keep = flags; }
+    if (grouped.join('\n').length < kept.join('\n').length) full = grouped;
   }
-  const res = clip(full, limit(keep, 100), 200);
-  if (kept.length < all.length) res.text += `${res.text ? '\n' : ''}[ktk: ${all.length - kept.length} matches hidden in build or dependency folders]`;
+  // Every match is kept. Long results are divided into pages.
+  const res = clip(full, limit(full.map(() => true), 400, true), 500);
+  if (res.hidden.length) res.text += `\n[ktk: ${kept.length} matches in ${files.size || 'several'} files; a narrower search is better than reading all pages]`;
+  if (kept.length < all.length) res.text += `${res.text ? '\n' : ''}[ktk: ${all.length - kept.length} matches skipped in build or dependency folders; name the folder to search it]`;
   return res;
 }
 
@@ -683,7 +843,7 @@ All functions that need the environment take `ctx` as first argument. They never
 | `isFile(p)`, `isDir(p)` | Use `fs.statSync`. Return `false` on any error |
 | `subdirs(dir)` | Full paths of the direct subfolders of `dir`, sorted descending with `b.localeCompare(a, 'en', { numeric: true })`. Returns `[]` when `dir` cannot be read |
 | `readJson(file)` | File cannot be read: return `{}` silently. Remove a leading `\uFEFF`. Not valid JSON or not a plain object: write `ktk: ignoring <file>: <reason>\n` to stderr and return `{}` |
-| `loadConfig(ctx)` | `user` = `readJson(dataDir/config.json)`, `project` = `readJson(cwd/.ktk.json)`. Return exactly `{ java, maven, jdks }` with `java`: `project.java` if set, otherwise `user.java`, converted with `Number`; `null` when missing or not a number. `maven`: `user.maven`, or `{}` when missing. `jdks`: `user.jdks`, or `{}` when missing |
+| `loadConfig(ctx)` | `user` = `readJson(dataDir/config.json)`, `project` = `readJson(cwd/.ktk.json)`. Return exactly `{ java, mode, maven, jdks }` with `mode`: `project.mode`, otherwise `user.mode`, otherwise `filter`; for a value other than `filter` and `mask-only` write `ktk: ignoring mode "<value>"; use "filter" or "mask-only"\n` to stderr and use `filter`. `java`: `project.java` if set, otherwise `user.java`, converted with `Number`; `null` when missing or not a number. `maven`: `user.maven`, or `{}` when missing. `jdks`: `user.jdks`, or `{}` when missing |
 | `which(ctx, name, dirs)` | For each folder in `dirs`, then for each extension in the order `.exe`, `.cmd`, `.bat`: return `path.join(dir, name + ext)` if it is a file. Otherwise `null`. Default for `dirs`: the PATH folders described below |
 | `gitRoot(ctx)` | First existing candidate that contains the folder `usr\bin`: 1. two levels above `git.exe` found by `which` (`path.resolve(git, '..', '..')`), 2. three levels above it, 3. `<ProgramFiles>\Git`, 4. `<LOCALAPPDATA>\Programs\Git`. Otherwise `null` |
 | `unixTool(ctx, name)` | `which(ctx, name, [<gitRoot>\usr\bin])`, or `null` when there is no Git root. Never search PATH, because `C:\Windows\System32\find.exe` is a different program |
@@ -885,8 +1045,8 @@ function isLiveScript(script, text) {
 // Prints file names such as "tiếng Việt.txt" readable instead of as octal codes.
 const READABLE_NAMES = ['-c', 'core.quotepath=false'];
 
-function planGit(args, tools) {
-  const plan = planGitCommand(args);
+function planGit(args, tools, maskOnly) {
+  const plan = maskOnly ? { args, filter: 'generic' } : planGitCommand(args);
   return { exe: tools.path('git'), ...plan, args: [...READABLE_NAMES, ...plan.args] };
 }
 
@@ -904,6 +1064,7 @@ function planGitCommand(args) {
   if (args[at] === 'ls-files' && !rest.some((a) => /^(-s|--stage|-z|-t|-v|--format.*|--eol)$/.test(a))) return { args, filter: 'paths' };
   if (args[at] === 'diff' && rest.includes('--name-only')) return { args, filter: 'paths' };
   if (args[at] === 'show' && rest.some((a) => /^[^-].*:./.test(a))) return { args, filter: 'content' };
+  if (args[at] === 'blame') return { args, filter: 'content' };
   if (args[at] === 'diff' || args[at] === 'show') return { args, filter: 'gitDiff' };
   return { args, filter: 'generic' };
 }
@@ -938,11 +1099,12 @@ function grepExcludes(args) {
 // grep -l, grep -rl, rg -l and similar print file names only.
 const listsFiles = (args) => args.some((a) => /^-[a-zA-Z]*[lL]$|^-[lL][a-zA-Z]*$|^--files-with(out)?-match(es)?$/.test(a));
 
-function plan(name, args, tools) {
+// maskOnly: the tool gets the original arguments, because its output is printed completely.
+function plan(name, args, tools, maskOnly = false) {
   const noglob = { MSYS: 'noglob' };
   const utf8 = { PYTHONIOENCODING: 'utf-8' };
   switch (name) {
-    case 'git': return planGit(args, tools);
+    case 'git': return planGit(args, tools, maskOnly);
     case 'mvn': return {
       exe: tools.maven(),
       args: ['-B', '-Dstyle.color=never', ...(tools.mavenSettings ? ['-s', tools.mavenSettings] : []), ...args],
@@ -967,7 +1129,7 @@ function plan(name, args, tools) {
     case 'ruff': return { exe: tools.path('ruff'), args, filter: 'lint', live: isWatch(args) };
     case 'ls': return { exe: tools.unix('ls'), args, filter: 'ls' };
     case 'find': return { exe: tools.unix('find'), args, filter: 'paths', env: noglob };
-    case 'grep': return { exe: tools.unix('grep'), args: [...grepExcludes(args), ...args], filter: listsFiles(args) ? 'paths' : 'search', env: noglob };
+    case 'grep': return { exe: tools.unix('grep'), args: [...(maskOnly ? [] : grepExcludes(args)), ...args], filter: listsFiles(args) ? 'paths' : 'search', env: noglob };
     case 'findstr': return { exe: tools.path('findstr'), args, filter: args.some((a) => /^(\/\w)*\/m(\/\w)*$/i.test(a)) ? 'paths' : 'search' };
     case 'rg': return { exe: tools.path('rg'), args: ['--line-number', '--no-heading', '--color=never', ...args], filter: args.includes('--files') || listsFiles(args) ? 'paths' : 'search' };
     default: throw new Error(`unsupported command "${name}"; use "ktk raw ${name} ..."`);
@@ -984,7 +1146,7 @@ module.exports = { plan };
 'use strict';
 const fs = require('fs');
 const path = require('path');
-const { toLines, finish } = require('./text');
+const { toLines, finish, clip, limit } = require('./text');
 const { NOISE_DIRS, isNoise, showPaths } = require('./paths');
 
 // Name of the only entry when it is a normal folder, otherwise null.
@@ -995,7 +1157,8 @@ function onlyFolder(dir) {
   } catch { return null; }
 }
 
-function tree(cwd, args) {
+// all: print everything, used in the mode "mask-only".
+function tree(cwd, args, mask, all = false) {
   const hasDepth = args[0] === '-L';
   const depth = hasDepth ? Number(args[1]) : 3;
   const root = (hasDepth ? args[2] : args[0]) || '.';
@@ -1023,7 +1186,7 @@ function tree(cwd, args) {
     }
   };
   walk(base, 1);
-  const res = finish(out, 200);
+  const res = finish(out, all ? Infinity : 400);
   if (hidden.size) res.text += `\n[ktk: hidden folders: ${[...hidden].sort().join(', ')}]`;
   return { ...res, isTree: true, code: 0, rawBytes: Buffer.byteLength(out.join('\n')) };
 }
@@ -1031,7 +1194,7 @@ function tree(cwd, args) {
 const isSwitch = (arg) => /^(\/(s|b|a|a:?-d))+$/i.test(arg);
 
 // "dir /s /b [folder\\][pattern]": lists matching files below a folder. Same names as cmd.exe, shorter output.
-function dir(cwd, args) {
+function dir(cwd, args, mask, all = false) {
   const target = args.find((a) => !isSwitch(a)) || '.';
   const filesOnly = args.some((a) => /-d/i.test(a) && isSwitch(a));
   const full = path.resolve(cwd, target.replace(/\\/g, path.sep));
@@ -1040,7 +1203,7 @@ function dir(cwd, args) {
   const pattern = isFolder || path.basename(full) === '*.*' ? '*' : path.basename(full);
   const regex = new RegExp(`^${pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`, 'i');
   const found = [];
-  const showNoise = isNoise(target);
+  const showNoise = all || isNoise(target);
   const hidden = new Set();
   const walk = (folder) => {
     let entries;
@@ -1056,6 +1219,7 @@ function dir(cwd, args) {
   };
   walk(base);
   const inside = base === cwd || base.startsWith(cwd + path.sep);
+  if (all && found.length) return { text: found.join('\n'), code: 0, rawBytes: Buffer.byteLength(found.join('\r\n')) };
   const res = showPaths(found.map((f) => (inside ? f.slice(cwd.length + 1) : f)));
   const notes = [];
   if (found.length === 0) notes.push('File Not Found');
@@ -1096,7 +1260,7 @@ function page(lines, range, command) {
 }
 
 // mask runs on the whole file, because a private key spans several lines.
-function cat(cwd, args, mask = (t) => t) {
+function cat(cwd, args, mask = (t) => t, all = false) {
   const usage = 'usage: ktk cat <file> [<from>-<to>]';
   if (args.length < 1 || args.length > 2) throw new Error(usage);
   let data;
@@ -1111,7 +1275,8 @@ function cat(cwd, args, mask = (t) => t) {
     if (!range) throw new Error(usage);
     return { rawBytes: 0, code: 0, text: page(lines, range, command) };
   }
-  let { text, hidden } = finish(lines, PAGE, 500, true);
+  // Reads from the start, like a file viewer: the rest follows on the next page.
+  let { text, hidden } = clip(lines, limit(lines.map(() => true), all ? Infinity : PAGE, true), all ? Infinity : 2000);
   if (hidden.length > 0) text += `\n[ktk: lines ${hidden[0][0]}-${hidden[0][1]} of ${lines.length} hidden; show them: ${command(...hidden[0])}]`;
   return { rawBytes: data.length, code: 0, text };
 }
@@ -1423,6 +1588,7 @@ module.exports = { createMasker, LineMasker, notice, withNotice };
 
 ```js
 'use strict';
+const crypto = require('crypto');
 const { clean, toLines } = require('./text');
 const { FILTERS } = require('./filters');
 const { launch, Collector } = require('./spawn');
@@ -1444,12 +1610,22 @@ function hint(id, { hidden = [], full = [] }, noiseRemoved) {
   return `[ktk: ${parts.join('; ')}]`;
 }
 
+const SHORT = 1500; // characters
+const MIN_GAIN = 0.8; // shortened output must be below this share of the original
+const isHuge = (text) => { const lines = text.split('\n'); return lines.length > 400 || lines.some((l) => l.length > 2000); };
+
 // Builds the text shown to the agent. save(lines, isTree, wantsRaw) stores only what the hint names
 // (lines is null when none are hidden) and returns the id or null.
 function compose(raw, code, filterName, args, save) {
   const plain = clean(raw).trim();
   if (!plain) return '';
   let res = FILTERS[filterName](raw, args);
+  // Filtering must be worth it: short output and small savings are not touched.
+  // gitStatus and gitLog are left out, because ktk already changed the command and explains that in a note.
+  if (!['gitStatus', 'gitLog'].includes(filterName) && !isHuge(plain)
+    && (plain.length <= SHORT || res.text.length > plain.length * MIN_GAIN)) {
+    return [plain, res.note].filter(Boolean).join('\n');
+  }
   if (!res.text) {
     if (code === 0) return 'ok';
     res = FILTERS.generic(raw, args);
@@ -1459,6 +1635,8 @@ function compose(raw, code, filterName, args, save) {
   if (!res.truncated && !noiseRemoved) return res.text;
   return `${res.text}\n${hint(save(res.truncated ? res.full : null, res.isTree, noiseRemoved), res, noiseRemoved)}`;
 }
+
+const GRACE = 1000; // milliseconds without output after the tool has ended
 
 // Resolves to { code, buffer }. Never rejects. In live mode the output is masked and printed line by line.
 function execute(spec, ctx, masker) {
@@ -1472,6 +1650,7 @@ function execute(spec, ctx, masker) {
       stdio: [spec.live ? 'inherit' : 'ignore', 'pipe', 'pipe'],
     });
     let done = false;
+    let lastData = 0;
     const end = (code) => {
       if (done) return;
       done = true;
@@ -1479,34 +1658,54 @@ function execute(spec, ctx, masker) {
       if (notice(counts)) process.stdout.write(`${notice(counts)}\n`);
       resolve({ code, buffer: collector.toBuffer() });
     };
-    child.stdout.on('data', (d) => (live[0] || collector).add(d));
-    child.stderr.on('data', (d) => (live[1] || collector).add(d));
+    child.stdout.on('data', (d) => { lastData = Date.now(); (live[0] || collector).add(d); });
+    child.stderr.on('data', (d) => { lastData = Date.now(); (live[1] || collector).add(d); });
     child.on('error', (e) => { process.stderr.write(`ktk: ${masker.mask(e.message)}\n`); end(127); });
     child.on('close', (code) => end(code === null ? 1 : code));
+    // A background process such as the Gradle daemon can keep the pipes open after the tool has ended.
+    child.on('exit', (code) => {
+      const wait = () => {
+        if (done) return;
+        if (Date.now() - lastData < GRACE) { setTimeout(wait, GRACE / 4); return; }
+        child.stdout.destroy();
+        child.stderr.destroy();
+        end(code === null ? 1 : code);
+      };
+      lastData = Math.max(lastData, Date.now());
+      setTimeout(wait, GRACE / 4);
+    });
   });
 }
+
+// Identifies a repeated command without storing its text.
+const runKey = (ctx, name, args) => crypto.createHash('sha256').update(JSON.stringify([ctx.cwd, name, args])).digest('hex').slice(0, 8);
 
 async function run(name, args, ctx) {
   pruneOutputs(ctx); // also when this command saves nothing
   const masker = createMasker(ctx); // throws before anything runs when the rules are invalid
+  const cfg = loadConfig(ctx);
+  const maskOnly = cfg.mode === 'mask-only';
+  const key = runKey(ctx, name, args);
   if (['tree', 'dir', 'cat'].includes(name)) {
-    const res = native[name](ctx.cwd, args, masker.mask);
+    const res = native[name](ctx.cwd, args, masker.mask, maskOnly);
     let text = masker.mask(res.text);
     if (res.truncated) text += `\n${hint(saveOutput(ctx, { lines: res.full.map(masker.mask), isTree: true, raw: null }), res, false)}`;
     text = withNotice(text);
     if (text) process.stdout.write(`${text}\n`);
-    recordStats(ctx, { t: Date.now(), cmd: name, rawBytes: res.rawBytes, outBytes: Buffer.byteLength(text) });
+    recordStats(ctx, { t: Date.now(), cmd: name, rawBytes: res.rawBytes, outBytes: Buffer.byteLength(text), key, cut: Boolean(res.truncated), mode: cfg.mode });
     return res.code;
   }
-  const spec = plan(name, args, createTools(ctx, loadConfig(ctx)));
+  const spec = plan(name, args, createTools(ctx, cfg), maskOnly);
   if (ctx.env.KTK_DISABLED === '1') spec.live = true;
   const { code, buffer } = await execute(spec, ctx, masker);
   if (spec.live) return code;
   // Masked before filtering and saving, so that no later step sees the original values.
   const output = masker.mask(clean(buffer.toString('utf8')));
-  const text = withNotice(compose(output, code, spec.filter, spec.args, (lines, isTree, wantsRaw) => saveOutput(ctx, { lines, isTree, raw: wantsRaw ? Buffer.from(output) : null })));
+  let cut = false;
+  const save = (lines, isTree, wantsRaw) => { cut = true; return saveOutput(ctx, { lines, isTree, raw: wantsRaw ? Buffer.from(output) : null }); };
+  const text = withNotice(maskOnly ? output.trimEnd() : compose(output, code, spec.filter, spec.args, save));
   if (text) process.stdout.write(`${text}\n`);
-  recordStats(ctx, { t: Date.now(), cmd: name, rawBytes: buffer.length, outBytes: Buffer.byteLength(text) });
+  recordStats(ctx, { t: Date.now(), cmd: name, rawBytes: buffer.length, outBytes: Buffer.byteLength(text), key, cut, mode: cfg.mode });
   return code;
 }
 
@@ -1514,6 +1713,7 @@ async function raw(args, ctx) {
   if (args.length === 0) throw new Error('usage: ktk raw <command> [args]');
   const exe = which(ctx, args[0]);
   if (!exe) throw new Error(`${args[0]} not found on PATH`);
+  recordStats(ctx, { t: Date.now(), cmd: 'raw', rawBytes: 0, outBytes: 0, key: runKey(ctx, args[0], args.slice(1)) });
   return (await execute({ exe, args: args.slice(1), live: true }, ctx, createMasker(ctx))).code;
 }
 // "ktk show <id> [raw] [<from>-<to>]": prints a range of a saved output.
@@ -1777,7 +1977,7 @@ function updateClone(git, root, { check }, log) {
 
 ### src/report.js
 
-Exports: `doctorLines(ctx)` and `gainLines(ctx)`. Both return `string[]`.
+Exports: `doctorLines(ctx)`, `gainLines(ctx)`, `countRecovery(stats)` and `recoveryLines(ctx)`. All except `countRecovery` return `string[]`.
 
 `doctorLines`: one line per row, format `label.padEnd(15) + ' ' + (value || 'NOT FOUND')`:
 
@@ -1797,10 +1997,41 @@ Exports: `doctorLines(ctx)` and `gainLines(ctx)`. Both return `string[]`.
 | `project java` | `cfg.java`, otherwise `requiredJava(ctx.cwd)` |
 | `hook (project)` | full path of `.kiro\hooks\ktk.json` in `ctx.cwd` when that file exists |
 | `hook (global)` | full path of `.kiro\hooks\ktk.json` in `ctx.home` when that file exists |
+| `mode` | `cfg.mode` |
 | `masking` | `on, <ruleCount> company rules` with `createMasker(ctx).ruleCount`, or `ERROR <message>` when `createMasker` throws |
 | `ktk on PATH` | `which(ctx, 'ktk')` |
 
 `gainLines`: with no statistics return `['no data yet']`. Otherwise a header row, one row per `cmd` sorted ascending, and a last row `TOTAL`. Columns: `command` (`padEnd(10)`), `runs` (`padStart(6)`), `raw tokens` (`padStart(12)`), `ktk tokens` (`padStart(12)`), `saved` (`padStart(8)`), joined without a separator. Tokens = `Math.round(bytes / 4)`. Saved = `Math.round((1 - out / raw) * 100) + '%'`, or `0%` when raw is 0.
+
+`countRecovery` and `recoveryLines`, **copy exactly:**
+
+```js
+// How often the agent had to fetch output again after ktk shortened it. This costs an extra model turn.
+function countRecovery(stats) {
+  const count = { runs: 0, cut: 0, show: 0, raw: 0, rerun: 0 };
+  const last = new Map(); // key -> time of the last shortened run
+  for (const r of stats) {
+    if (r.cmd === 'show') { count.show++; continue; }
+    if (r.cmd === 'raw') { if (last.size > 0) count.raw++; continue; }
+    count.runs++;
+    const before = last.get(r.key);
+    if (before !== undefined && r.t - before <= 120000) count.rerun++;
+    if (r.cut) { count.cut++; last.set(r.key, r.t); } else last.delete(r.key);
+  }
+  return { ...count, total: count.show + count.raw + count.rerun };
+}
+
+function recoveryLines(ctx) {
+  const c = countRecovery(readStats(ctx));
+  if (c.runs === 0) return ['no data yet'];
+  return [
+    `tool commands          ${c.runs}`,
+    `shortened outputs      ${c.cut}`,
+    `fetched again          ${c.total} (ktk show ${c.show}, ktk raw ${c.raw}, same command within 2 minutes ${c.rerun})`,
+    `recovery rate          ${Math.round((c.total / c.runs) * 1000) / 10}% of all tool commands`,
+  ];
+}
+```
 
 ### src/cli.js
 
@@ -1812,7 +2043,7 @@ Export: `main(argv, ctx = createContext())`, async, returns the exit code. `cmd 
 | `--version` | print `version` from `package.json` | 0 |
 | `hook` | see below | from `handleHook` |
 | `rewrite` | print `rewrite(args.join(' '))`, or `(unchanged)` when it is `null` | 0 |
-| `doctor`, `gain` | print the lines | 0 |
+| `doctor`, `gain` | print the lines. `gain --recovery` prints `recoveryLines`. Check the options of `gain` with `flags(args, ['--recovery'])` | 0 |
 | `install`, `uninstall` | `setup(cmd, args, ctx)`, see below | 0 |
 | `update` | `update(args, ctx)`, see below | 0, or from the refresh process |
 | `init` | same as `install kiro`: `setup('install', ['kiro', ...args], ctx)` | 0 |
@@ -1903,7 +2134,7 @@ ktk - Kiro Token Killer
   ktk uninstall --all        remove every setup and all ktk data
   ktk update                 get the newest version and refresh every setup
   ktk doctor                 show detected tools
-  ktk gain                   show estimated savings
+  ktk gain                   show estimated savings, or with --recovery how often output was fetched again
   ktk hook [--deny]          used by Kiro, reads JSON from stdin
 
 install options: --deny (block instead of rewrite), --dry-run (write nothing)
@@ -1921,6 +2152,7 @@ All keys are optional.
 
 ```json
 {
+  "mode": "filter",
   "java": 17,
   "maven": {
     "home": "C:/Program Files/JetBrains/IntelliJ IDEA/plugins/maven/lib/maven3",
@@ -1933,7 +2165,7 @@ All keys are optional.
 ### .ktk.json in a project
 
 ```json
-{ "java": 8 }
+{ "java": 8, "mode": "mask-only" }
 ```
 
 ### masking.json in the user data folder
@@ -1955,7 +2187,7 @@ An array of absolute project folders: `["C:\\work\\api"]`
 
 ### stats.jsonl
 
-One JSON object per line: `{"t":1798270000000,"cmd":"mvn","rawBytes":52000,"outBytes":900}`
+One JSON object per line: `{"t":1798270000000,"cmd":"mvn","rawBytes":52000,"outBytes":900,"key":"1f0c9a3e","cut":true,"mode":"filter"}`. `key` is a short hash of folder and command, `cut` tells that the output named a `ktk show` command.
 
 ### test/vectors.json
 
@@ -2036,6 +2268,7 @@ const stubTools = (scripts = {}) => ({
 | Forbidden character in an argument for a batch file | stderr message, exit code 1, tool not started |
 | Tool cannot be started | stderr message, exit code 127 |
 | Tool ended by a signal | exit code 1 |
+| Tool ended, but a background process keeps its output open | wait until one second passes without output, then continue |
 | Output cannot be saved | last line `[ktk: full output could not be saved]`, exit code of the tool |
 | Statistics cannot be written | ignored |
 | `masking.json` is invalid or unreadable | stderr message, exit code 1, tool not started |

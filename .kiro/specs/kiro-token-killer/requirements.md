@@ -25,6 +25,7 @@ These decisions are final. Do not ask about them and do not replace them.
 | D11 | stdout and stderr | Merged in arrival order and printed to stdout |
 | D12 | Unknown situation in the hook | Leave the command unchanged |
 | D13 | Masking | Always on. The whole value is replaced by `[MASKED:<type>]`. There is no switch to turn it off |
+| D14 | Shortening | Only noise is removed. Source code and search results are only divided into pages. Short output stays unchanged |
 
 ### Out of Scope
 
@@ -39,6 +40,8 @@ Kiro CLI, Claude Code, Git Bash syntax, macOS, Linux, pnpm, yarn, docker, kubect
 - **Filter**: A function that turns raw output into shortened output.
 - **Tool**: One of `git`, `mvn`, `gradle`, `npm`, `ng`, `jest`, `vitest`, `tsc`, `eslint`, `prettier`, `pytest`, `mypy`, `ruff`, `pip`, `ls`, `tree`, `dir`, `cat`, `find`, `grep`, `findstr`, `rg`.
 - **Live mode**: KTK prints the output line by line while the tool runs. It masks sensitive data and does not filter or save the output.
+- **Mode**: `filter` shortens output. `mask-only` prints the complete output of the unchanged command and only masks Sensitive data.
+- **Source-like output**: The output of `git diff`, `git show`, `git blame`, `git log -p` and `cat`.
 - **Truncated**: Useful lines or characters were removed because of a size limit. Removing known noise is not truncation.
 - **Saved output**: The filtered lines, the unfiltered output, or both, of one command, stored under an id of four characters.
 - **Sensitive data**: Passwords, secrets, tokens, keys, phone numbers, email addresses, postal addresses, names of persons, identity numbers, account and card numbers, and birthdays.
@@ -108,7 +111,7 @@ Kiro CLI, Claude Code, Git Bash syntax, macOS, Linux, pnpm, yarn, docker, kubect
 2. IF a tool cannot be started, THEN THE Runner SHALL exit with code 127.
 3. IF a tool fails and produced output, THEN THE Runner SHALL print at least one line of that output.
 4. WHEN the output was Truncated, or the tool failed and the Filter removed text, THE Runner SHALL store a Saved output and print as last line how to show the missing part with `ktk show <id>`.
-5. WHEN a tool succeeds, produced output and the Filter removed all of it, THE Runner SHALL print `ok`.
+5. WHEN a tool succeeds, produced more than 1500 characters and the Filter removed all of it, THE Runner SHALL print `ok`.
 6. WHEN a tool command, `ktk show` or a save runs, THE Runner SHALL delete Saved outputs that are older than 24 hours, exceed the newest 50, or exceed 50 MiB in total. The newest Saved output SHALL stay regardless of its size.
 7. WHILE the captured output is larger than 20 MiB, THE Runner SHALL keep the first 10 MiB and at least the last 10 MiB.
 8. WHEN lines are hidden, THE output SHALL contain a marker with the first and last hidden line number at that position.
@@ -117,6 +120,8 @@ Kiro CLI, Claude Code, Git Bash syntax, macOS, Linux, pnpm, yarn, docker, kubect
 11. WHEN `ktk show <id> raw` runs, THE Runner SHALL print the unfiltered output of a tool.
 12. THE Runner SHALL store the filtered lines only when some of them are hidden or cut, and the unfiltered output only when the last line names `ktk show <id> raw`.
 13. WHEN the same content is saved again, THE Runner SHALL keep one copy and its id.
+14. WHEN the output has at most 1500 characters, or the Filter makes it less than 20 percent shorter, THE Runner SHALL print it unfiltered, unless it has more than 400 lines or a line with more than 2000 characters. This does not apply to `git status` and `git log`.
+15. WHEN a tool has ended and a background process keeps its output open, THE Runner SHALL continue after one second without output.
 
 ### Requirement 6: Java builds
 
@@ -134,6 +139,8 @@ Kiro CLI, Claude Code, Git Bash syntax, macOS, Linux, pnpm, yarn, docker, kubect
 8. THE Filter for Gradle SHALL keep the output of build scripts and plugins, such as `println`, lint and Checkstyle messages.
 9. WHEN Gradle prints a failed test without its assertion message, THE Filter SHALL tell the agent to add `-i`.
 10. THE Runner SHALL make Maven, Gradle and Python print UTF-8, so that Vietnamese text stays readable on every JDK version.
+11. WHEN several tests fail with the same error at the same place, THE Filter for Maven, Gradle and pytest SHALL print the error once and name the other tests.
+12. WHEN tests fail with more than 10 different errors, THE Filter SHALL print the 10 most frequent errors and name the remaining tests.
 
 ### Requirement 7: Maven and JDK selection
 
@@ -169,9 +176,9 @@ Kiro CLI, Claude Code, Git Bash syntax, macOS, Linux, pnpm, yarn, docker, kubect
 
 1. WHEN `git status` runs without options, THE Runner SHALL print the branch line and one line per changed file, or `clean` when nothing changed.
 2. WHEN `git log` runs without a limit, THE Runner SHALL limit it to 20 commits and state the limit in the output.
-3. WHEN a file in `git diff` has more than 150 lines, THE Filter SHALL keep the first 150 and hide the rest with a marker.
+3. THE Filter for Source-like output SHALL keep every line, divide output of more than 500 lines (`cat`: 400 lines) into pages, and name the files on later pages. Only changes in lock files are reduced to 10 lines.
 4. THE Filter for `git diff` SHALL keep blank lines and trailing spaces inside the diff.
-5. WHEN a search finds more than 10 matches in one file, THE Filter SHALL keep the first 10 and hide the rest with a marker.
+5. THE Filter for searches SHALL keep every match outside build and dependency folders and divide more than 400 lines into pages.
 6. WHEN `tree` or `find` skips build or dependency folders, THE output SHALL state that paths were hidden.
 7. WHEN `cat` reads a file with more than 400 lines, THE output SHALL be shortened, state the total number of lines and name the command `ktk cat <file> <from>-<to>` for the hidden lines.
 8. THE Runner SHALL print Git file names with non-ASCII characters readable.
@@ -189,10 +196,11 @@ Kiro CLI, Claude Code, Git Bash syntax, macOS, Linux, pnpm, yarn, docker, kubect
 #### Acceptance Criteria
 
 1. THE Runner SHALL read optional settings from `config.json` in the user data folder.
-2. THE Runner SHALL read only the key `java` from `.ktk.json` in the current folder and ignore every other key in that file.
+2. THE Runner SHALL read only the keys `java` and `mode` from `.ktk.json` in the current folder and ignore every other key in that file.
 3. IF a configuration file is not valid JSON, THEN THE Runner SHALL print a warning to stderr and continue without it.
 4. IF `maven.home` is set and contains no `bin\mvn.cmd`, THEN THE Runner SHALL stop with an error and exit code 1.
 5. WHERE the environment variable `KTK_DISABLED` is `1`, THE Hook SHALL rewrite nothing and THE Runner SHALL use Live mode.
+6. WHERE the Mode is `mask-only`, THE Runner SHALL start the tool with the original arguments and print its complete output with Sensitive data masked.
 
 ### Requirement 11: Install and uninstall the Kiro setup
 
@@ -219,10 +227,11 @@ Kiro CLI, Claude Code, Git Bash syntax, macOS, Linux, pnpm, yarn, docker, kubect
 
 1. WHEN `ktk doctor` runs, THE KTK SHALL print one line for each check listed in the design, use `NOT FOUND` for missing items and exit with code 0.
 2. WHEN a command ran outside Live mode, THE Runner SHALL append its name and byte counts to `stats.jsonl`.
-3. THE statistics SHALL NOT contain arguments, paths or output.
+3. THE statistics SHALL NOT contain arguments, paths or output. A repeated command is recognized by a short hash.
 4. WHEN `ktk gain` runs, THE KTK SHALL print runs, estimated tokens and the saved percentage per command and in total, using bytes divided by 4 as the estimate.
 5. WHEN `ktk rewrite "<command>"` runs, THE KTK SHALL print the rewritten command or `(unchanged)`.
 6. IF writing statistics or logs fails, THEN THE Runner SHALL still print the output and return the correct exit code.
+7. WHEN `ktk gain --recovery` runs, THE KTK SHALL print how often shortened output was fetched again with `ktk show`, `ktk raw` or the same command within two minutes.
 
 ### Requirement 13: Update
 

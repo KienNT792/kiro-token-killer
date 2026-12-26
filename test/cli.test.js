@@ -49,10 +49,10 @@ test('Git for Windows tools receive patterns unexpanded', windows, () => {
 test('findstr groups matches by file', windows, () => {
   const dir = tmp();
   fs.mkdirSync(path.join(dir, 'com', 'acme'), { recursive: true });
-  fs.writeFileSync(path.join(dir, 'com', 'acme', 'A.java'), 'x ORDER 1\r\ny\r\nz ORDER 2\r\n');
+  fs.writeFileSync(path.join(dir, 'com', 'acme', 'OrderService.java'), Array.from({ length: 60 }, (_, i) => `x ORDER ${i}\r\ny`).join('\r\n'));
   const run = (args) => spawnSync(process.execPath, [BIN, ...args], { cwd: dir, encoding: 'utf8', env: { ...process.env, KTK_HOME: home } });
-  assert.strictEqual(run(['findstr', '/s', '/n', '/c:ORDER ', '*.java']).stdout, 'com/acme/A.java\n 1:x ORDER 1\n 3:z ORDER 2\n');
-  assert.strictEqual(run(['findstr', '/s', '/m', 'ORDER', '*.java']).stdout, 'com/acme/A.java\n');
+  assert.match(run(['findstr', '/s', '/n', '/c:ORDER ', '*.java']).stdout, /^com\/acme\/OrderService\.java\n 1:x ORDER 0\n 3:x ORDER 1\n[\s\S]* 119:x ORDER 59\n$/);
+  assert.strictEqual(run(['findstr', '/s', '/m', 'ORDER', '*.java']).stdout.trim(), 'com\\acme\\OrderService.java');
 });
 
 test('hook', () => {
@@ -169,4 +169,12 @@ test('a background process that keeps the pipes open does not block', { ...windo
   assert.strictEqual(r.status, 4);
   assert.match(fs.readFileSync(file, 'utf8'), /BUILD done/);
   assert.ok(Date.now() - start < 15000);
+});
+
+test('the mode "mask-only" prints everything and only masks', () => {
+  const dir = tmp();
+  fs.writeFileSync(path.join(dir, '.ktk.json'), '{"mode":"mask-only"}');
+  fs.writeFileSync(path.join(dir, 'big.log'), `${Array.from({ length: 500 }, (_, i) => `row ${i}`).join('\n')}\npassword=demo-7\n`);
+  const r = spawnSync(process.execPath, [BIN, 'cat', 'big.log'], { cwd: dir, encoding: 'utf8', env: { ...process.env, KTK_HOME: tmp() } });
+  assert.strictEqual(r.stdout, `${Array.from({ length: 500 }, (_, i) => `row ${i}`).join('\n')}\npassword=[MASKED:password]\n[ktk: masked password x1]\n`);
 });
