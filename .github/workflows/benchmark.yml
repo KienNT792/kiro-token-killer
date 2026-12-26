@@ -34,7 +34,7 @@ jobs:
       - name: This version
         id: current
         continue-on-error: true
-        run: node bench/run.js --repo ${{ matrix.repo }} --work D:\bench --out D:\results\current
+        run: node bench/run.js --repo ${{ matrix.repo }} --work D:\bench --out D:\results\current --print
       - name: This version, only masking
         if: always()
         continue-on-error: true

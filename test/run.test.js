@@ -3,18 +3,20 @@ const test = require('node:test');
 const assert = require('node:assert');
 const { compose } = require('../src/run');
 
+const many = (line) => Array.from({ length: 200 }, () => line).join('\n');
+
 const cases = [
   ['  \n', 1, 'generic', [], ''],
-  ['[INFO] x\n', 0, 'maven', ['test'], 'ok'],
-  ['[INFO] x\n', 1, 'maven', ['test'], '[INFO] x'],
+  [many('[INFO] xxxx'), 0, 'maven', ['test'], 'ok'],
+  ['[INFO] x\n', 0, 'maven', ['test'], '[INFO] x'],
   ['boom\n', 1, 'generic', [], 'boom'],
-  ['PASS a\nboom\n', 1, 'jsTest', [], 'boom\n[ktk: full log: ktk show k7f3 raw]'],
+  [`${many('PASS aaaa')}\nboom\n`, 1, 'jsTest', [], 'boom\n[ktk: full log: ktk show k7f3 raw]'],
 ];
 for (const [raw, code, filter, args, expected] of cases) {
-  test(`compose ${JSON.stringify(raw)} exit ${code}`, () => assert.strictEqual(compose(raw, code, filter, args, () => 'k7f3'), expected));
+  test(`compose ${JSON.stringify(raw.slice(-20))} ${filter} exit ${code}`, () => assert.strictEqual(compose(raw, code, filter, args, () => 'k7f3'), expected));
 }
 test('compose reports an unsaved log', () => {
-  assert.strictEqual(compose('PASS a\nboom\n', 1, 'jsTest', [], () => null), 'boom\n[ktk: full output could not be saved]');
+  assert.strictEqual(compose(`${many('PASS aaaa')}\nboom\n`, 1, 'jsTest', [], () => null), 'boom\n[ktk: full output could not be saved]');
 });
 
 test('compose names the hidden range', () => {
@@ -26,16 +28,17 @@ test('compose names the hidden range', () => {
   assert.deepStrictEqual(saved, [[700, false, false]]);
 });
 test('compose keeps the start of a long tree', () => {
-  const raw = Array.from({ length: 300 }, (_, i) => `src/main/java/com/acme/p${i % 3}/Class${i}.java`).join('\n');
+  const raw = Array.from({ length: 600 }, (_, i) => `src/main/java/com/acme/p${i % 3}/Class${i}.java`).join('\n');
   const out = compose(raw, 0, 'paths', [], () => 'k7f3');
   assert.match(out, /^src\/main\/java\/com\/acme\/\n p0\/\n {2}Class0\.java\n/);
-  assert.match(out, /\n… lines 201-304 hidden …\n\[ktk: 300 paths as a tree\]\n\[ktk: lines 201-304 of 304 hidden; show them: ktk show k7f3 201-304\]$/);
+  assert.match(out, /\n… lines 401-604 hidden …\n\[ktk: 600 paths as a tree\]\n\[ktk: lines 401-604 of 604 hidden; show them: ktk show k7f3 401-604\]$/);
 });
 
 test('compose saves only what the last line names', () => {
   const calls = [];
   const save = (lines, isTree, wantsRaw) => { calls.push([lines && lines.length, wantsRaw]); return 'k7f3'; };
+  compose(`${many('PASS aaaa')}\nboom\n`, 1, 'jsTest', [], save);
+  compose(`${many('PASS aaaa')}\nboom\n`, 0, 'jsTest', [], save);
   compose('PASS a\nboom\n', 1, 'jsTest', [], save);
-  compose('PASS a\nboom\n', 0, 'jsTest', [], save);
   assert.deepStrictEqual(calls, [[null, true]]);
 });

@@ -5,7 +5,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { createContext } = require('../src/context');
-const { doctorLines, gainLines } = require('../src/report');
+const { doctorLines, gainLines, recoveryLines } = require('../src/report');
 const { recordStats } = require('../src/store');
 
 const tmp = () => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ktk-')));
@@ -19,8 +19,22 @@ const ctx = createContext({ env: {}, home: tmp(), cwd: tmp() });
 
 test('doctor reports missing items', () => {
   const lines = doctorLines(ctx);
-  assert.strictEqual(lines.length, 16);
+  assert.strictEqual(lines.length, 17);
   assert.match(lines[1], /^git .*NOT FOUND$/);
+});
+
+test('recovery counts output that was fetched again', () => {
+  const own = createContext({ env: {}, home: tmp(), cwd: tmp() });
+  assert.deepStrictEqual(recoveryLines(own), ['no data yet']);
+  const add = (t, cmd, key, cut) => recordStats(own, { t: t * 1000, cmd, key, cut, rawBytes: 1, outBytes: 1 });
+  add(0, 'mvn', 'a', true); // shortened
+  add(60, 'mvn', 'a', false); // the same command one minute later
+  add(70, 'mvn', 'a', false); // the run before was complete
+  add(80, 'git', 'b', true);
+  add(90, 'show');
+  add(300, 'git', 'b', true); // too late to be a repetition
+  add(310, 'raw', 'b');
+  assert.deepStrictEqual(recoveryLines(own).map((l) => l.slice(23)), ['5', '3', '3 (ktk show 1, ktk raw 1, same command within 2 minutes 1)', '60% of all tool commands']);
 });
 
 test('gain sums per command and in total', () => {

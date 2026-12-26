@@ -91,7 +91,7 @@ test('update --refresh repairs an installed hook', () => {
 
 test('hidden lines can be shown later', () => {
   const dir = tmp();
-  for (let i = 0; i < 230; i++) {
+  for (let i = 0; i < 430; i++) {
     const folder = path.join(dir, 'src', 'main', 'java', 'com', 'acme', `m${i % 2}`);
     fs.mkdirSync(folder, { recursive: true });
     fs.writeFileSync(path.join(folder, `Class${String(i).padStart(3, '0')}.java`), '');
@@ -99,10 +99,10 @@ test('hidden lines can be shown later', () => {
   const run = (args) => spawnSync(process.execPath, [BIN, ...args], { cwd: dir, encoding: 'utf8', env: { ...process.env, KTK_HOME: home } });
   const first = run(['dir', '/s', '/b', '*.java']);
   assert.strictEqual(first.status, 0);
-  const [, id, range] = /lines 201-233 of 233 hidden; show them: ktk show (\w{4}) (\d+-\d+)\]/.exec(first.stdout);
+  const [, id, range] = /lines 401-433 of 433 hidden; show them: ktk show (\w{4}) (\d+-\d+)\]/.exec(first.stdout);
   const rest = run(['show', id, range]).stdout.trim().split('\n');
-  assert.deepStrictEqual(rest.slice(0, 3), ['src/main/java/com/acme/', ' m1/', '  Class165.java']);
-  assert.strictEqual(rest[rest.length - 1], '[ktk: lines 201-233 of 233]');
+  assert.deepStrictEqual(rest.slice(0, 3), ['src/main/java/com/acme/', ' m1/', '  Class365.java']);
+  assert.strictEqual(rest[rest.length - 1], '[ktk: lines 401-433 of 433]');
   assert.strictEqual(rest.length, 36);
   assert.match(run(['show', 'zzzz']).stderr, /no saved output "zzzz"/);
   assert.match(run(['show', id, 'raw']).stderr, /has no raw output/);

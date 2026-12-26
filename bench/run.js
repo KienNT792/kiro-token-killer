@@ -6,6 +6,9 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const repos = require('./cases');
+const { createMasker } = require('../src/mask');
+
+const masker = createMasker({ env: {}, cwd: os.tmpdir(), dataDir: path.join(os.tmpdir(), 'none') });
 
 const option = (name, fallback) => { const i = process.argv.indexOf(`--${name}`); return i < 0 ? fallback : process.argv[i + 1]; };
 const KTK = path.resolve(option('ktk', path.join(__dirname, '..', 'bin', 'ktk.js')));
@@ -79,30 +82,35 @@ function recover(text, cwd, env) {
 }
 
 function runCase(repo, c, dir, env, reset) {
-  reset();
-  for (const [file, content] of c.create || []) fs.writeFileSync(path.join(dir, file), content);
-  for (const [file, from, to] of c.edits || []) {
-    const full = path.join(dir, file);
-    const text = fs.readFileSync(full, 'utf8');
-    if (!text.includes(from)) throw new Error(`edit does not apply: ${file}: ${from}`);
-    fs.writeFileSync(full, text.replace(from, () => to));
-  }
   const reports = c.junit && path.join(dir, c.junit);
-  if (reports) fs.rmSync(reports, { recursive: true, force: true });
+  const prepare = () => {
+    reset();
+    for (const [file, content] of c.create || []) fs.writeFileSync(path.join(dir, file), content);
+    for (const [file, from, to] of c.edits || []) {
+      const full = path.join(dir, file);
+      const text = fs.readFileSync(full, 'utf8');
+      if (!text.includes(from)) throw new Error(`edit does not apply: ${file}: ${from}`);
+      fs.writeFileSync(full, text.replace(from, () => to));
+    }
+    if (reports) fs.rmSync(reports, { recursive: true, force: true });
+  };
+  prepare();
   const original = shell(c.run, dir, env);
   const failed = reports ? failedTests(reports) : [];
 
   const hook = spawnSync(process.execPath, [KTK, 'hook'], { cwd: dir, env, encoding: 'utf8', input: JSON.stringify({ tool_name: 'execute_bash', tool_input: { command: c.run } }) });
   const command = hook.stdout ? JSON.parse(hook.stdout).hookSpecificOutput.updatedInput.command : null;
   if (!command) throw new Error(`the hook did not rewrite: ${c.run}`);
-  if (reports) fs.rmSync(reports, { recursive: true, force: true });
+  prepare(); // both runs start from the same files
   const short = shell(command, dir, env);
 
   const before = plain(original.text);
   const found = (text, fact) => (fact instanceof RegExp ? fact.test(text) : text.includes(fact));
   const facts = [...(c.facts || []), ...failed];
   const valid = facts.filter((f) => found(before, f));
-  const required = c.complete ? requiredLines(c.complete, original.text) : [];
+  // Source code can contain "password = ...". Masking such a line is intended, so it is counted, not required.
+  const all = c.complete ? requiredLines(c.complete, original.text) : [];
+  const required = all.filter((l) => masker.mask(l) === l);
   const present = (text) => { const s = squash(text); return required.filter((l) => !s.includes(squash(l))); };
   let missing = valid.filter((f) => !found(short.text, f));
   let lines = present(short.text);
@@ -118,11 +126,16 @@ function runCase(repo, c, dir, env, reset) {
   const safeName = `${repo.name}-${c.name}`.replace(/\W+/g, '-');
   fs.writeFileSync(path.join(OUT, `${safeName}.raw.txt`), before);
   fs.writeFileSync(path.join(OUT, `${safeName}.ktk.txt`), short.text);
+  if (process.argv.includes('--print') && !c.complete) {
+    const cut = (text, n) => text.split('\n').slice(0, n).map((l) => l.slice(0, 220)).join('\n');
+    const at = before.search(/^.*(<<< |FAILED|ERROR)/m);
+    process.stdout.write(`::group::${c.name}: ktk output\n${cut(plain(short.text), 260)}\n::endgroup::\n::group::${c.name}: original output from the first error\n${cut(before.slice(Math.max(0, at)), 70)}\n::endgroup::\n`);
+  }
   return {
     repo: repo.name, name: c.name, command: c.run, exit: [original.code, short.code],
     tokens: [tokens(before), tokens(short.text)], ms: [Math.round(original.ms), Math.round(short.ms)],
     facts: valid.length, notInOriginal: facts.filter((f) => !valid.includes(f)).map(String), failedTests: failed.length,
-    required: required.length, afterFirstOutput: direct, lost: { facts: missing.map(String), lines: lines.length }, steps, leaked: leaked.map(String),
+    required: required.length, maskedLines: all.length - required.length, afterFirstOutput: direct, lost: { facts: missing.map(String), lines: lines.length }, steps, leaked: leaked.map(String),
   };
 }
 

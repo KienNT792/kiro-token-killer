@@ -39,7 +39,7 @@ test('cat', () => {
   assert.throws(() => cat(dir, ['missing']), /ENOENT/);
   const long = tmp();
   put(path.join(long, 'f'), `${Array.from({ length: 450 }, (_, i) => i).join('\n')}\n`);
-  assert.match(cat(long, ['f']).text.split('\n').pop(), /^\[ktk: lines 241-290 of 450 hidden; show them: ktk cat f 241-290\]$/);
+  assert.match(cat(long, ['f']).text.split('\n').pop(), /^\[ktk: lines 401-450 of 450 hidden; show them: ktk cat f 401-450\]$/);
 });
 
 test('cat prints a range', () => {

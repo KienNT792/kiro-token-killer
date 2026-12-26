@@ -54,7 +54,7 @@ function recoveryLines(ctx) {
     if (r.cmd === 'raw') { if (last.size > 0) count.raw++; continue; }
     count.runs++;
     const before = last.get(r.key);
-    if (before && r.t - before <= 120000) count.rerun++;
+    if (before !== undefined && r.t - before <= 120000) count.rerun++;
     if (r.cut) { count.cut++; last.set(r.key, r.t); } else last.delete(r.key);
   }
   if (count.runs === 0) return ['no data yet'];

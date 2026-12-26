@@ -15,14 +15,14 @@ const DROP = {
     /^\s*$/, /^[\u2801-\u28FF]/, /^\s*(Initial|Lazy) chunk files/, /\.(js|css)\s+\|/, /^\s*\|(?!\s*Initial total)/,
     /- Generating|Building\.\.\./, /^> /,
   ] },
-  jsTest: { max: 150, patterns: [
+  jsTest: { max: 250, patterns: [
     /^\s*$/, /^> /, /^\s*[✓✔√]/, /Building\.\.\./, /^\s*(Initial|Lazy) chunk files/, /\|\s+[\d.]+ (bytes|[kM]B) \|/, /^\s+\| Initial total/, /^\s*PASS\s/, /(INFO|DEBUG) \[/, /^\s*at .*(node_modules|node:internal|\(<anonymous>\)$)/,
     /^(?!\s*All files).*\|\s+100 \|\s+100 \|\s+100 \|\s+100 \|/, // fully covered files
   ] },
   lint: { max: 150, patterns: [/^\s*$/, /^> /] },
-  pytest: { max: 150, patterns: [
+  pytest: { max: 250, patterns: [
     /^(platform |cachedir:|rootdir:|configfile:|plugins:|collecting |collected )/,
-    /^[\w/\\.-]+\.py [.sx]+\s*(\[\s*\d+%\])?$/, / PASSED(\s|$)/,
+    /^([\w/\\.-]+\.py )?[.sxXFE]+\s*\[\s*\d+%\]$/, /^[\w/\\.-]+\.py [.sx]+$/, / PASSED(\s|$)/,
     /^\S+\.py\s+\d+\s+0(\s+\d+\s+0)?\s+100%$/, // fully covered files
   ] },
   pip: { max: 80, patterns: [
@@ -31,6 +31,55 @@ const DROP = {
   ls: { max: 120, patterns: [/^\s*$/, /^total /] },
   generic: { max: 200, patterns: [] },
 };
+
+const MAX_FAILURES = 10; // failures printed with details
+
+// Prints test names as "OrderTest: a, b, c x12" in lines of moderate length. x12: parameter sets.
+function nameLines(names) {
+  const classes = new Map();
+  for (const full of names) {
+    const name = full.replace(/(\w)\s*[[({].*$/, '$1');
+    const m = /^(.*[.\\/:> ])?([^.\\/:> ]+)$/.exec(name) || [0, '', name];
+    const owner = (m[1] || '').replace(/[.:> ]+$/, '');
+    classes.set(owner, [...(classes.get(owner) || []), m[2]]);
+  }
+  const out = [];
+  for (const [owner, tests] of classes) {
+    let line = `  ${owner ? `${owner}: ` : ''}`;
+    for (const test of [...new Set(tests)]) {
+      const count = tests.filter((t) => t === test).length;
+      const t = count > 1 ? `${test} x${count}` : test;
+      if (line.length > 200) { out.push(line); line = '    '; }
+      line += `${line.endsWith(' ') ? '' : ', '}${t}`;
+    }
+    out.push(line);
+  }
+  return out;
+}
+
+// items: lines, or failures as { name, key, lines }. Failures with the same key have the same cause:
+// the first one is printed, the others are named. Returns { lines, dropped } where dropped counts the
+// failures behind the limit, which are not mentioned at all.
+function groupFailures(items) {
+  const groups = new Map();
+  for (const it of items) {
+    if (typeof it === 'string') continue;
+    if (!groups.has(it.key)) groups.set(it.key, []);
+    groups.get(it.key).push(it);
+  }
+  const shown = new Set([...groups.keys()].slice(0, MAX_FAILURES));
+  const lines = [];
+  let dropped = 0;
+  for (const it of items) {
+    if (typeof it === 'string') { lines.push(it); continue; }
+    if (!shown.has(it.key)) { dropped++; continue; }
+    const group = groups.get(it.key);
+    if (group[0] !== it) continue;
+    lines.push(...it.lines);
+    if (group.length > 1) lines.push(`[ktk: the same error in ${group.length - 1} more tests:]`, ...nameLines(group.slice(1).map((g) => g.name)));
+  }
+  return { lines, dropped };
+}
 
 const dropFilter = ({ max, patterns }) => (raw) =>
   finish(toLines(raw).filter((l) => !patterns.some((p) => p.test(l))), max);
@@ -54,7 +103,56 @@ function pytest(raw) {
     internal = false;
     return true;
   });
-  return dropFilter(DROP.pytest)(lines.join('\n'));
+  return dropFilter(DROP.pytest)(shortenSections(lines).join('\n'));
+}
+
+// One section per failed test: "____ test_name ____", source code, "> failing line", "E  message", "file:line: Error".
+function shortenSections(lines) {
+  const items = [];
+  const summary = new Map(); // test without parameters -> its summary lines
+  let section = null;
+  let source = []; // source lines in front of the failing line
+  const flush = (keep) => {
+    if (source.length > keep) section.lines.push('    …');
+    section.lines.push(...source.slice(source.length - Math.min(keep, source.length)));
+    source = [];
+  };
+  for (const l of lines) {
+    const head = /^_{3,} (.+?) _{3,}$/.exec(l);
+    if (head || /^={3,} /.test(l)) {
+      if (section) flush(3);
+      section = head && { name: head[1], key: l, lines: [l] };
+      items.push(section || l);
+      continue;
+    }
+    if (section) {
+      if (/^( {4}|\s*$)/.test(l)) { source.push(l); continue; }
+      flush(/^>/.test(l) ? 3 : 20);
+      section.lines.push(l);
+      if (/^\S+:\d+: \w/.test(l)) section.key = l; // the last location is where the error was raised
+      continue;
+    }
+    const failed = /^(FAILED|ERROR) ([^[]+)(\[|$)/.exec(l.replace(/ - .*$/, ''));
+    if (failed) {
+      if (!summary.has(failed[2])) { summary.set(failed[2], []); items.push({ key: `summary ${failed[2]}`, summary: failed[2], lines: [] }); }
+      summary.get(failed[2]).push(l);
+      continue;
+    }
+    items.push(l);
+  }
+  if (section) flush(3);
+  // Many parameter sets of one test: the first three are enough.
+  const flat = items.map((it) => {
+    if (!it.summary) return it;
+    const all = summary.get(it.summary);
+    return all.length <= 5 ? all : [...all.slice(0, 3), `[ktk: ${all.length - 3} more parameter sets of ${it.summary}]`];
+  }).flat();
+  const res = groupFailures(flat);
+  if (res.dropped) {
+    const at = res.lines.findIndex((l) => /^={3,} short test summary/.test(l));
+    res.lines.splice(at < 0 ? res.lines.length : at, 0, `[ktk: ${res.dropped} more failures with other errors, see the summary]`);
+  }
+  return res.lines;
 }
 
 const pip = (raw, args) => (args.includes('list') || args.includes('show')
@@ -65,6 +163,7 @@ function maven(raw, args) {
   if (args.some((a) => /^(-X|--debug)$/.test(a)) || !args.some((a) => LIFECYCLE.test(a))) return finish(toLines(raw), 200);
   const out = [];
   const warnings = new Set();
+  let failure = null;
   let trace = -1; // -1: outside a failure block, otherwise remaining lines to keep
   let reactor = false;
   let compilationSeen = false;
@@ -78,13 +177,19 @@ function maven(raw, args) {
       if (/^(\[|\d{4}-)/.test(l)) appFailure = 0;
       else { if (/[^*\s]/.test(l)) { out.push(l); appFailure--; } continue; }
     }
-    if (/<<< (FAILURE|ERROR)!/.test(l)) { out.push(l); trace = 20; continue; }
+    if (/<<< (FAILURE|ERROR)!/.test(l)) {
+      const name = (/^\[ERROR\]\s+(?:Tests run:.*)?(\S*)/.exec(l) || [0, ''])[1];
+      failure = { name, key: '', lines: [l] };
+      out.push(failure);
+      trace = 20;
+      continue;
+    }
     if (trace >= 0) {
       if (/^\[(INFO|WARNING|ERROR)\]/.test(l)) trace = -1; // fall through to the normal rules
       else {
         if (l.trim() && !FRAMEWORK.test(l)) {
-          if (trace > 0) { out.push(l); trace--; }
-          else if (/^Caused by: /.test(l)) out.push(l);
+          if (trace > 0) { failure.lines.push(l); trace--; }
+          else if (/^Caused by: /.test(l)) failure.lines.push(l);
         }
         continue;
       }
@@ -115,7 +220,24 @@ function maven(raw, args) {
     if (/^\[INFO\] -+$/.test(l) || /^\[INFO\]\s*$/.test(l)) continue;
     if (reactor || /BUILD (SUCCESS|FAILURE)|Total time:|Tests run: \d+, Failures: \d+, Errors: \d+, Skipped: \d+\s*$|Building (jar|war):/.test(l)) out.push(l);
   }
-  return finish(out, 150, 500);
+  return finish(mavenFailures(out), 250, 500);
+}
+
+function mavenFailures(out) {
+  for (const f of out) {
+    if (typeof f === 'string') continue;
+    // The same message at the same place of the project's code.
+    const place = f.lines.findIndex((l) => /^\s+at /.test(l));
+    f.key = f.name ? f.lines.slice(1, place < 0 ? undefined : place + 1).join('\n') || f.lines[0] : f.lines[0];
+  }
+  const { lines, dropped } = groupFailures(out);
+  const from = lines.findIndex((l) => /^\[ERROR\] (Failures|Errors):\s*$/.test(l));
+  if (from < 0) return lines;
+  const to = lines.findIndex((l, i) => i > from && /Tests run: \d+, Failures:/.test(l));
+  // The summary repeats every failure in one line. It is needed only when failures were left out above.
+  if (dropped > 0) lines.splice(from, 0, `[ktk: ${dropped} more failures with other errors, listed here:]`);
+  else if (out.filter((o) => typeof o !== 'string').length > 5 && to > 0) lines.splice(from, to - from);
+  return lines;
 }
 
 function mavenTree(raw) {
@@ -165,10 +287,30 @@ function gradle(raw, args) {
     seen.add(l.trim());
     out.push(l);
   }
-  const res = finish(out, 150, 500);
+  const res = finish(gradleFailures(out), 250, 500);
   if (hiddenMessage) res.note = '[ktk: Gradle hides assertion messages; add -i to see them]';
   if (res.note) res.text += `\n${res.note}`;
   return res;
+}
+
+// "OrderTest > adds() FAILED" is followed by indented lines with the error.
+function gradleFailures(out) {
+  const items = [];
+  let failure = null;
+  for (const l of out) {
+    const m = /^(\S.* > .+) FAILED$/.exec(l);
+    if (m) { failure = { name: m[1], key: l, lines: [l] }; items.push(failure); continue; }
+    if (failure && /^\s+\S/.test(l)) {
+      failure.lines.push(l);
+      failure.key = failure.lines.slice(1).join('\n');
+      continue;
+    }
+    failure = null;
+    items.push(l);
+  }
+  const { lines, dropped } = groupFailures(items);
+  if (dropped) lines.push(`[ktk: ${dropped} more failures with other errors are not shown]`);
+  return lines;
 }
 
 function gitStatus(raw) {
