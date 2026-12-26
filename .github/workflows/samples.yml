@@ -1,0 +1,14 @@
+name: Samples
+on: { push: { branches: [samples-tmp] } }
+jobs:
+  s:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with: { node-version: 22 }
+      - run: node samples/run.js
+        shell: cmd
+      - uses: actions/upload-artifact@v4
+        with: { name: out, path: samples/out }
