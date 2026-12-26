@@ -2,7 +2,7 @@
 const { clip, limit } = require('./text');
 
 const NOISE_DIRS = ['node_modules', '.git', 'target', 'build', 'dist', '.gradle', '.angular', '__pycache__', '.venv'];
-const MAX_LINES = 200;
+const MAX_LINES = 400;
 
 const isNoise = (p) => p.split(/[\\/]/).some((part) => NOISE_DIRS.includes(part));
 
@@ -59,7 +59,7 @@ function paths(raw, args, toLines) {
   const res = showPaths(kept);
   const notes = [...messages.slice(0, 10)];
   if (res.isTree) notes.push(`[ktk: ${kept.length} paths as a tree]`);
-  if (kept.length < all.length) notes.push(`[ktk: ${all.length - kept.length} paths hidden in build or dependency folders]`);
+  if (kept.length < all.length) notes.push(`[ktk: ${all.length - kept.length} paths skipped in build or dependency folders; name the folder to list it]`);
   return { ...res, text: [res.text, ...notes].filter(Boolean).join('\n') };
 }
 

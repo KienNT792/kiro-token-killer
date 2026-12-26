@@ -15,7 +15,7 @@ const HELP = `ktk - Kiro Token Killer
   ktk uninstall --all        remove every setup and all ktk data
   ktk update                 get the newest version and refresh every setup
   ktk doctor                 show detected tools
-  ktk gain                   show estimated savings
+  ktk gain                   show estimated savings, or with --recovery how often output was fetched again
   ktk hook [--deny]          used by Kiro, reads JSON from stdin
 
 install options: --deny (block instead of rewrite), --dry-run (write nothing)
@@ -103,7 +103,7 @@ async function main(argv, ctx = createContext()) {
       case '--version': return print([require('../package.json').version]);
       case 'rewrite': return print([require('./rewrite').rewrite(args.join(' ')) || '(unchanged)']);
       case 'doctor': return print(require('./report').doctorLines(ctx));
-      case 'gain': return print(require('./report').gainLines(ctx));
+      case 'gain': return print(flags(args, ['--recovery'])('--recovery') ? require('./report').recoveryLines(ctx) : require('./report').gainLines(ctx));
       case 'init': return setup('install', ['kiro', ...args], ctx);
       case 'install': case 'uninstall': return setup(cmd, args, ctx);
       case 'update': return update(args, ctx);

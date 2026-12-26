@@ -1,0 +1,55 @@
+name: Benchmark
+on:
+  workflow_dispatch:
+  push:
+    branches: ['release/**']
+    paths: ['src/**', 'bench/**', '.github/workflows/benchmark.yml']
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        repo: [spring-petclinic, jsoup, click, luxon, spring-petclinic-angular]
+    defaults:
+      run:
+        shell: cmd
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: This version
+        id: current
+        continue-on-error: true
+        run: node bench/run.js --repo ${{ matrix.repo }} --work D:\bench --out D:\results\current
+      - name: This version, only masking
+        if: always()
+        continue-on-error: true
+        run: node bench/run.js --repo ${{ matrix.repo }} --work D:\bench --out D:\results\mask-only --mode mask-only
+      - name: Version 0.7.0 for comparison
+        if: always()
+        continue-on-error: true
+        run: |
+          git worktree add D:\ktk-old 953d820
+          node bench/run.js --repo ${{ matrix.repo }} --work D:\bench --out D:\results\old --ktk D:\ktk-old\bin\ktk.js
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: results-${{ matrix.repo }}
+          path: D:\results
+      - name: Fail when this version has a defect
+        if: steps.current.outcome == 'failure'
+        run: exit 1

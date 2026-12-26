@@ -1,4 +1,5 @@
 'use strict';
+const crypto = require('crypto');
 const { clean, toLines } = require('./text');
 const { FILTERS } = require('./filters');
 const { launch, Collector } = require('./spawn');
@@ -20,12 +21,22 @@ function hint(id, { hidden = [], full = [] }, noiseRemoved) {
   return `[ktk: ${parts.join('; ')}]`;
 }
 
+const SHORT = 1500; // characters
+const MIN_GAIN = 0.8; // shortened output must be below this share of the original
+const isHuge = (text) => { const lines = text.split('\n'); return lines.length > 400 || lines.some((l) => l.length > 2000); };
+
 // Builds the text shown to the agent. save(lines, isTree, wantsRaw) stores only what the hint names
 // (lines is null when none are hidden) and returns the id or null.
 function compose(raw, code, filterName, args, save) {
   const plain = clean(raw).trim();
   if (!plain) return '';
   let res = FILTERS[filterName](raw, args);
+  // Filtering must be worth it: short output and small savings are not touched.
+  // gitStatus and gitLog are left out, because ktk already changed the command and explains that in a note.
+  if (!['gitStatus', 'gitLog'].includes(filterName) && !isHuge(plain)
+    && (plain.length <= SHORT || res.text.length > plain.length * MIN_GAIN)) {
+    return [plain, res.note].filter(Boolean).join('\n');
+  }
   if (!res.text) {
     if (code === 0) return 'ok';
     res = FILTERS.generic(raw, args);
@@ -62,27 +73,35 @@ function execute(spec, ctx, masker) {
   });
 }
 
+// Identifies a repeated command without storing its text.
+const runKey = (ctx, name, args) => crypto.createHash('sha256').update(JSON.stringify([ctx.cwd, name, args])).digest('hex').slice(0, 8);
+
 async function run(name, args, ctx) {
   pruneOutputs(ctx); // also when this command saves nothing
   const masker = createMasker(ctx); // throws before anything runs when the rules are invalid
+  const cfg = loadConfig(ctx);
+  const maskOnly = cfg.mode === 'mask-only';
+  const key = runKey(ctx, name, args);
   if (['tree', 'dir', 'cat'].includes(name)) {
-    const res = native[name](ctx.cwd, args, masker.mask);
+    const res = native[name](ctx.cwd, args, masker.mask, maskOnly);
     let text = masker.mask(res.text);
     if (res.truncated) text += `\n${hint(saveOutput(ctx, { lines: res.full.map(masker.mask), isTree: true, raw: null }), res, false)}`;
     text = withNotice(text);
     if (text) process.stdout.write(`${text}\n`);
-    recordStats(ctx, { t: Date.now(), cmd: name, rawBytes: res.rawBytes, outBytes: Buffer.byteLength(text) });
+    recordStats(ctx, { t: Date.now(), cmd: name, rawBytes: res.rawBytes, outBytes: Buffer.byteLength(text), key, cut: Boolean(res.truncated), mode: cfg.mode });
     return res.code;
   }
-  const spec = plan(name, args, createTools(ctx, loadConfig(ctx)));
+  const spec = plan(name, args, createTools(ctx, cfg), maskOnly);
   if (ctx.env.KTK_DISABLED === '1') spec.live = true;
   const { code, buffer } = await execute(spec, ctx, masker);
   if (spec.live) return code;
   // Masked before filtering and saving, so that no later step sees the original values.
   const output = masker.mask(clean(buffer.toString('utf8')));
-  const text = withNotice(compose(output, code, spec.filter, spec.args, (lines, isTree, wantsRaw) => saveOutput(ctx, { lines, isTree, raw: wantsRaw ? Buffer.from(output) : null })));
+  let cut = false;
+  const save = (lines, isTree, wantsRaw) => { cut = true; return saveOutput(ctx, { lines, isTree, raw: wantsRaw ? Buffer.from(output) : null }); };
+  const text = withNotice(maskOnly ? output.trimEnd() : compose(output, code, spec.filter, spec.args, save));
   if (text) process.stdout.write(`${text}\n`);
-  recordStats(ctx, { t: Date.now(), cmd: name, rawBytes: buffer.length, outBytes: Buffer.byteLength(text) });
+  recordStats(ctx, { t: Date.now(), cmd: name, rawBytes: buffer.length, outBytes: Buffer.byteLength(text), key, cut, mode: cfg.mode });
   return code;
 }
 
@@ -90,6 +109,7 @@ async function raw(args, ctx) {
   if (args.length === 0) throw new Error('usage: ktk raw <command> [args]');
   const exe = which(ctx, args[0]);
   if (!exe) throw new Error(`${args[0]} not found on PATH`);
+  recordStats(ctx, { t: Date.now(), cmd: 'raw', rawBytes: 0, outBytes: 0, key: runKey(ctx, args[0], args.slice(1)) });
   return (await execute({ exe, args: args.slice(1), live: true }, ctx, createMasker(ctx))).code;
 }
 // "ktk show <id> [raw] [<from>-<to>]": prints a range of a saved output.

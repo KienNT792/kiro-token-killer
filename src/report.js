@@ -20,7 +20,7 @@ function doctorLines(ctx) {
     ['JAVA_HOME', ctx.env.JAVA_HOME], ['jdks', jdks], ['project java', cfg.java || requiredJava(ctx.cwd)],
     ['hook (project)', hookIn(ctx.cwd)],
     ['hook (global)', hookIn(ctx.home)],
-    ['masking', masking],
+    ['mode', cfg.mode], ['masking', masking],
     ['ktk on PATH', which(ctx, 'ktk')],
   ];
   return rows.map(([k, v]) => `${k.padEnd(15)} ${v || 'NOT FOUND'}`);
@@ -44,4 +44,26 @@ function gainLines(ctx) {
       `${s.raw ? Math.round((1 - s.out / s.raw) * 100) : 0}%`])),
   ];
 }
-module.exports = { doctorLines, gainLines };
+// How often the agent had to fetch output again after ktk shortened it. This costs an extra model turn.
+function recoveryLines(ctx) {
+  const stats = readStats(ctx).filter((r) => typeof r.t === 'number');
+  const count = { runs: 0, cut: 0, show: 0, raw: 0, rerun: 0 };
+  const last = new Map(); // key -> last shortened run
+  for (const r of stats) {
+    if (r.cmd === 'show') { count.show++; continue; }
+    if (r.cmd === 'raw') { if (last.size > 0) count.raw++; continue; }
+    count.runs++;
+    const before = last.get(r.key);
+    if (before && r.t - before <= 120000) count.rerun++;
+    if (r.cut) { count.cut++; last.set(r.key, r.t); } else last.delete(r.key);
+  }
+  if (count.runs === 0) return ['no data yet'];
+  const recovered = count.show + count.raw + count.rerun;
+  return [
+    `tool commands          ${count.runs}`,
+    `shortened outputs      ${count.cut}`,
+    `fetched again          ${recovered} (ktk show ${count.show}, ktk raw ${count.raw}, same command within 2 minutes ${count.rerun})`,
+    `recovery rate          ${Math.round((recovered / count.runs) * 1000) / 10}% of all tool commands`,
+  ];
+}
+module.exports = { doctorLines, gainLines, recoveryLines };

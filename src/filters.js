@@ -166,7 +166,8 @@ function gradle(raw, args) {
     out.push(l);
   }
   const res = finish(out, 150, 500);
-  if (hiddenMessage) res.text += '\n[ktk: Gradle hides assertion messages; add -i to see them]';
+  if (hiddenMessage) res.note = '[ktk: Gradle hides assertion messages; add -i to see them]';
+  if (res.note) res.text += `\n${res.note}`;
   return res;
 }
 
@@ -187,27 +188,34 @@ function gitLog(raw, args) {
   return res;
 }
 
+// Source code is never shortened, only divided into pages. Lines are cut at 2000 characters.
+const SOURCE_LINES = 500;
 const LOCK_FILE = /(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|poetry\.lock|uv\.lock)"?$/;
 
+// Prints diffs unchanged. Only the changes in lock files are hidden.
 function gitDiff(raw) {
-  const full = [];
-  const keep = [];
-  let max = Infinity; // no limit before the first file header
+  const full = toLines(raw);
+  if (full[full.length - 1] === '') full.pop();
+  let lock = false;
   let count = 0;
-  for (const l of toLines(raw)) {
-    const header = /^diff --(git|cc|combined) /.test(l);
-    if (header) { count = 0; max = LOCK_FILE.test(l) ? 10 : 150; }
-    else if (max !== Infinity && /^(index |similarity |dissimilarity )/.test(l)) continue;
-    else count++;
-    full.push(l);
-    keep.push(count <= max);
-  }
-  if (full[full.length - 1] === '') { full.pop(); keep.pop(); }
-  return clip(full, limit(keep, 500), 300);
+  const keep = full.map((l) => {
+    if (/^diff --(git|cc|combined) /.test(l)) { lock = LOCK_FILE.test(l); count = 0; }
+    return !lock || count++ < 10;
+  });
+  const shown = limit(keep, SOURCE_LINES, true);
+  const res = clip(full, shown, 2000);
+  // Names the files behind the last shown line, so that none is overlooked.
+  const later = full.filter((l, i) => !shown[i] && /^diff --(git|cc|combined) /.test(l)).map((l) => l.replace(/^diff --\w+ (a\/.* b\/)?/, ''));
+  if (later.length) res.text += `\n[ktk: ${later.length} more files in the hidden lines: ${later.slice(0, 20).join(', ')}${later.length > 20 ? ', …' : ''}]`;
+  return res;
 }
 
-// File content printed by "git show <revision>:<path>".
-const content = (raw) => finish(toLines(raw), 400, 500, true);
+// File content printed by "git show <revision>:<path>" and "git blame".
+function content(raw) {
+  const lines = toLines(raw);
+  if (lines[lines.length - 1] === '') lines.pop();
+  return clip(lines, limit(lines.map(() => true), SOURCE_LINES, true), 2000);
+}
 
 // Prints each file name once, followed by its matches as "<line>:<text>".
 function search(raw, args) {
@@ -220,19 +228,18 @@ function search(raw, args) {
   const files = new Map();
   for (const m of matches) files.set(m[1], [...(files.get(m[1]) || []), `${m[2]}:${m[3]}`]);
   let full = kept;
-  let keep = kept.map(() => true);
   if (matches.length === kept.length && matches.length > files.size) {
     const grouped = [];
-    const flags = [];
     for (const [file, hits] of files) {
       grouped.push(file.replace(/\\/g, '/').replace(/^\.\/(?=.)/, ''));
-      flags.push(true);
-      hits.forEach((hit, i) => { grouped.push(` ${hit}`); flags.push(i < 10); });
+      for (const hit of hits) grouped.push(` ${hit}`);
     }
-    if (grouped.join('\n').length < kept.join('\n').length) { full = grouped; keep = flags; }
+    if (grouped.join('\n').length < kept.join('\n').length) full = grouped;
   }
-  const res = clip(full, limit(keep, 100), 200);
-  if (kept.length < all.length) res.text += `${res.text ? '\n' : ''}[ktk: ${all.length - kept.length} matches hidden in build or dependency folders]`;
+  // Every match is kept. Long results are divided into pages.
+  const res = clip(full, limit(full.map(() => true), 400, true), 500);
+  if (res.hidden.length) res.text += `\n[ktk: ${kept.length} matches in ${files.size || 'several'} files; a narrower search is better than reading all pages]`;
+  if (kept.length < all.length) res.text += `${res.text ? '\n' : ''}[ktk: ${all.length - kept.length} matches skipped in build or dependency folders; name the folder to search it]`;
   return res;
 }
 

@@ -18,8 +18,8 @@ function isLiveScript(script, text) {
 // Prints file names such as "tiếng Việt.txt" readable instead of as octal codes.
 const READABLE_NAMES = ['-c', 'core.quotepath=false'];
 
-function planGit(args, tools) {
-  const plan = planGitCommand(args);
+function planGit(args, tools, maskOnly) {
+  const plan = maskOnly ? { args, filter: 'generic' } : planGitCommand(args);
   return { exe: tools.path('git'), ...plan, args: [...READABLE_NAMES, ...plan.args] };
 }
 
@@ -37,6 +37,7 @@ function planGitCommand(args) {
   if (args[at] === 'ls-files' && !rest.some((a) => /^(-s|--stage|-z|-t|-v|--format.*|--eol)$/.test(a))) return { args, filter: 'paths' };
   if (args[at] === 'diff' && rest.includes('--name-only')) return { args, filter: 'paths' };
   if (args[at] === 'show' && rest.some((a) => /^[^-].*:./.test(a))) return { args, filter: 'content' };
+  if (args[at] === 'blame') return { args, filter: 'content' };
   if (args[at] === 'diff' || args[at] === 'show') return { args, filter: 'gitDiff' };
   return { args, filter: 'generic' };
 }
@@ -71,11 +72,12 @@ function grepExcludes(args) {
 // grep -l, grep -rl, rg -l and similar print file names only.
 const listsFiles = (args) => args.some((a) => /^-[a-zA-Z]*[lL]$|^-[lL][a-zA-Z]*$|^--files-with(out)?-match(es)?$/.test(a));
 
-function plan(name, args, tools) {
+// maskOnly: the tool gets the original arguments, because its output is printed completely.
+function plan(name, args, tools, maskOnly = false) {
   const noglob = { MSYS: 'noglob' };
   const utf8 = { PYTHONIOENCODING: 'utf-8' };
   switch (name) {
-    case 'git': return planGit(args, tools);
+    case 'git': return planGit(args, tools, maskOnly);
     case 'mvn': return {
       exe: tools.maven(),
       args: ['-B', '-Dstyle.color=never', ...(tools.mavenSettings ? ['-s', tools.mavenSettings] : []), ...args],
@@ -100,7 +102,7 @@ function plan(name, args, tools) {
     case 'ruff': return { exe: tools.path('ruff'), args, filter: 'lint', live: isWatch(args) };
     case 'ls': return { exe: tools.unix('ls'), args, filter: 'ls' };
     case 'find': return { exe: tools.unix('find'), args, filter: 'paths', env: noglob };
-    case 'grep': return { exe: tools.unix('grep'), args: [...grepExcludes(args), ...args], filter: listsFiles(args) ? 'paths' : 'search', env: noglob };
+    case 'grep': return { exe: tools.unix('grep'), args: [...(maskOnly ? [] : grepExcludes(args)), ...args], filter: listsFiles(args) ? 'paths' : 'search', env: noglob };
     case 'findstr': return { exe: tools.path('findstr'), args, filter: args.some((a) => /^(\/\w)*\/m(\/\w)*$/i.test(a)) ? 'paths' : 'search' };
     case 'rg': return { exe: tools.path('rg'), args: ['--line-number', '--no-heading', '--color=never', ...args], filter: args.includes('--files') || listsFiles(args) ? 'paths' : 'search' };
     default: throw new Error(`unsupported command "${name}"; use "ktk raw ${name} ..."`);

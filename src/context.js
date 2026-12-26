@@ -36,7 +36,12 @@ function loadConfig(ctx) {
   const user = readJson(path.join(ctx.dataDir, 'config.json'));
   const project = readJson(path.join(ctx.cwd, '.ktk.json'));
   const java = Number(project.java || user.java) || null;
-  return { java, maven: user.maven || {}, jdks: user.jdks || {} };
+  let mode = project.mode || user.mode || 'filter';
+  if (!['filter', 'mask-only'].includes(mode)) {
+    process.stderr.write(`ktk: ignoring mode "${mode}"; use "filter" or "mask-only"\n`);
+    mode = 'filter';
+  }
+  return { java, mode, maven: user.maven || {}, jdks: user.jdks || {} };
 }
 
 const pathDirs = (ctx) => (ctx.env.PATH || ctx.env.Path || '').split(path.delimiter)

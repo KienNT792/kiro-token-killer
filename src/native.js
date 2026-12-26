@@ -1,7 +1,7 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
-const { toLines, finish } = require('./text');
+const { toLines, finish, clip, limit } = require('./text');
 const { NOISE_DIRS, isNoise, showPaths } = require('./paths');
 
 // Name of the only entry when it is a normal folder, otherwise null.
@@ -12,7 +12,8 @@ function onlyFolder(dir) {
   } catch { return null; }
 }
 
-function tree(cwd, args) {
+// all: print everything, used in the mode "mask-only".
+function tree(cwd, args, mask, all = false) {
   const hasDepth = args[0] === '-L';
   const depth = hasDepth ? Number(args[1]) : 3;
   const root = (hasDepth ? args[2] : args[0]) || '.';
@@ -40,7 +41,7 @@ function tree(cwd, args) {
     }
   };
   walk(base, 1);
-  const res = finish(out, 200);
+  const res = finish(out, all ? Infinity : 400);
   if (hidden.size) res.text += `\n[ktk: hidden folders: ${[...hidden].sort().join(', ')}]`;
   return { ...res, isTree: true, code: 0, rawBytes: Buffer.byteLength(out.join('\n')) };
 }
@@ -48,7 +49,7 @@ function tree(cwd, args) {
 const isSwitch = (arg) => /^(\/(s|b|a|a:?-d))+$/i.test(arg);
 
 // "dir /s /b [folder\\][pattern]": lists matching files below a folder. Same names as cmd.exe, shorter output.
-function dir(cwd, args) {
+function dir(cwd, args, mask, all = false) {
   const target = args.find((a) => !isSwitch(a)) || '.';
   const filesOnly = args.some((a) => /-d/i.test(a) && isSwitch(a));
   const full = path.resolve(cwd, target.replace(/\\/g, path.sep));
@@ -57,7 +58,7 @@ function dir(cwd, args) {
   const pattern = isFolder || path.basename(full) === '*.*' ? '*' : path.basename(full);
   const regex = new RegExp(`^${pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.')}$`, 'i');
   const found = [];
-  const showNoise = isNoise(target);
+  const showNoise = all || isNoise(target);
   const hidden = new Set();
   const walk = (folder) => {
     let entries;
@@ -73,6 +74,7 @@ function dir(cwd, args) {
   };
   walk(base);
   const inside = base === cwd || base.startsWith(cwd + path.sep);
+  if (all && found.length) return { text: found.join('\n'), code: 0, rawBytes: Buffer.byteLength(found.join('\r\n')) };
   const res = showPaths(found.map((f) => (inside ? f.slice(cwd.length + 1) : f)));
   const notes = [];
   if (found.length === 0) notes.push('File Not Found');
@@ -113,7 +115,7 @@ function page(lines, range, command) {
 }
 
 // mask runs on the whole file, because a private key spans several lines.
-function cat(cwd, args, mask = (t) => t) {
+function cat(cwd, args, mask = (t) => t, all = false) {
   const usage = 'usage: ktk cat <file> [<from>-<to>]';
   if (args.length < 1 || args.length > 2) throw new Error(usage);
   let data;
@@ -128,7 +130,8 @@ function cat(cwd, args, mask = (t) => t) {
     if (!range) throw new Error(usage);
     return { rawBytes: 0, code: 0, text: page(lines, range, command) };
   }
-  let { text, hidden } = finish(lines, PAGE, 500, true);
+  // Reads from the start, like a file viewer: the rest follows on the next page.
+  let { text, hidden } = clip(lines, limit(lines.map(() => true), all ? Infinity : PAGE, true), all ? Infinity : 2000);
   if (hidden.length > 0) text += `\n[ktk: lines ${hidden[0][0]}-${hidden[0][1]} of ${lines.length} hidden; show them: ${command(...hidden[0])}]`;
   return { rawBytes: data.length, code: 0, text };
 }
