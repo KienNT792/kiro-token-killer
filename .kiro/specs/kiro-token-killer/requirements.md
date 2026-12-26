@@ -175,7 +175,7 @@ Kiro CLI, Claude Code, Git Bash syntax, macOS, Linux, pnpm, yarn, docker, kubect
 10. WHEN `cat` reads a UTF-16 file with a byte order mark, THE output SHALL be the decoded text.
 11. WHEN `grep` runs without naming `.git` or `node_modules`, THE Runner SHALL exclude these folders.
 12. WHEN a command prints more than three paths, THE output SHALL be a tree that prints each folder once, if that is at least 10 percent shorter.
-13. WHEN a search prints line numbers, THE output SHALL print each file name once, above its matches.
+13. WHEN a search prints line numbers and at least one file has several matches, THE output SHALL print each file name once, above its matches.
 14. WHEN `dir /s /b` runs, THE Runner SHALL list the matching files itself, skip build and dependency folders, and exit with code 1 when nothing matches.
 
 ### Requirement 10: Configuration

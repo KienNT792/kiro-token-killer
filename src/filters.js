@@ -221,7 +221,7 @@ function search(raw, args) {
   for (const m of matches) files.set(m[1], [...(files.get(m[1]) || []), `${m[2]}:${m[3]}`]);
   let full = kept;
   let keep = kept.map(() => true);
-  if (matches.length === kept.length) {
+  if (matches.length === kept.length && matches.length > files.size) {
     const grouped = [];
     const flags = [];
     for (const [file, hits] of files) {
