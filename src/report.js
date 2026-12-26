@@ -1,0 +1,41 @@
+'use strict';
+const path = require('path');
+const { loadConfig, which, gitRoot, isFile } = require('./context');
+const { findMaven, findJdks, requiredJava } = require('./java');
+const { readStats } = require('./store');
+
+function doctorLines(ctx) {
+  const cfg = loadConfig(ctx);
+  let maven;
+  try { const m = findMaven(ctx, cfg); maven = m && `${m.exe} (${m.source})`; } catch (e) { maven = `ERROR ${e.message}`; }
+  const jdks = Object.entries(findJdks(ctx, cfg)).map(([v, h]) => `${v}=${h}`).join('; ');
+  const rows = [
+    ['node', process.version], ['git', which(ctx, 'git')], ['git unix tools', gitRoot(ctx)], ['maven', maven],
+    ['gradle', isFile(path.join(ctx.cwd, 'gradlew.bat')) ? 'gradlew.bat' : which(ctx, 'gradle')],
+    ['npm', which(ctx, 'npm')], ['python', which(ctx, 'python') || which(ctx, 'py')], ['ruff', which(ctx, 'ruff')], ['rg', which(ctx, 'rg')],
+    ['JAVA_HOME', ctx.env.JAVA_HOME], ['jdks', jdks], ['project java', cfg.java || requiredJava(ctx.cwd)],
+    ['kiro hook', isFile(path.join(ctx.cwd, '.kiro', 'hooks', 'ktk.json')) && '.kiro/hooks/ktk.json'],
+    ['ktk on PATH', which(ctx, 'ktk')],
+  ];
+  return rows.map(([k, v]) => `${k.padEnd(15)} ${v || 'NOT FOUND'}`);
+}
+
+function gainLines(ctx) {
+  const totals = new Map();
+  const add = (key, r) => {
+    const s = totals.get(key) || { runs: 0, raw: 0, out: 0 };
+    s.runs++; s.raw += r.rawBytes; s.out += r.outBytes;
+    totals.set(key, s);
+  };
+  const stats = readStats(ctx);
+  if (stats.length === 0) return ['no data yet'];
+  for (const r of [...stats].sort((a, b) => (a.cmd < b.cmd ? -1 : 1))) add(r.cmd, r);
+  for (const r of stats) add('TOTAL', r);
+  const row = (c) => `${c[0].padEnd(10)}${c[1].padStart(6)}${c[2].padStart(12)}${c[3].padStart(12)}${c[4].padStart(8)}`;
+  return [
+    row(['command', 'runs', 'raw tokens', 'ktk tokens', 'saved']),
+    ...[...totals].map(([k, s]) => row([k, String(s.runs), String(Math.round(s.raw / 4)), String(Math.round(s.out / 4)),
+      `${s.raw ? Math.round((1 - s.out / s.raw) * 100) : 0}%`])),
+  ];
+}
+module.exports = { doctorLines, gainLines };

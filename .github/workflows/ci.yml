@@ -1,0 +1,42 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [18, 22, 24]
+    defaults:
+      run:
+        shell: cmd
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm test
+      - name: Install globally and run through cmd.exe
+        run: |
+          call npm install -g . || exit /b 1
+          call ktk doctor || exit /b 1
+          call ktk git log --pretty=format:"%%h %%s" -1 || exit /b 1
+          call ktk rewrite "cd api && mvn test" | findstr /x /c:"cd api && ktk mvn test" || exit /b 1
+      - name: Failing Maven build keeps the error and the exit code
+        run: |
+          mkdir demo\src\main\java
+          cd demo
+          echo ^<project^>^<modelVersion^>4.0.0^</modelVersion^>^<groupId^>d^</groupId^>^<artifactId^>d^</artifactId^>^<version^>1^</version^>^<properties^>^<maven.compiler.release^>17^</maven.compiler.release^>^</properties^>^</project^>> pom.xml
+          echo class A { Foo x; }> src\main\java\A.java
+          call ktk mvn compile > out.txt
+          if not errorlevel 1 exit /b 1
+          type out.txt
+          findstr /c:"cannot find symbol" out.txt || exit /b 1
+          findstr /c:"class Foo" out.txt || exit /b 1
+          findstr /c:"Downloading" out.txt && exit /b 1
+          exit /b 0

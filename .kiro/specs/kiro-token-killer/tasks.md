@@ -1,0 +1,234 @@
+# Implementation Plan: Kiro Token Killer
+
+## Overview
+
+Build the modules from the design in dependency order. Every task creates its own files only. "Copy exactly" and "steps" refer to the section of the same file name in `design.md`.
+
+Rules for every task:
+
+1. Read the design section named in the task before writing code.
+2. Create only the files listed under **Files**.
+3. Run the command under **Done when**. The task is complete only when it exits with code 0.
+4. If a test fails, change the source file, never `test/vectors.json` or an expected value.
+5. If the same test still fails after three attempts, stop and report the test name, the expected value and the actual value.
+
+## Tasks
+
+- [ ] 1. Set up the project
+  - [ ] 1.1 Create the package and copy the Vectors
+    - **Files:** `package.json`, `bin/ktk.js`, `test/vectors.json`
+    - Copy `package.json` and `bin/ktk.js` exactly from the design
+    - Create the folder `test`, then run `copy .kiro\specs\kiro-token-killer\vectors.json test\vectors.json`. Do not retype the file
+    - **Done when:** `node -e "const v=require('./test/vectors.json');if(v.rewrite.length!==90||v.filters.length!==28)process.exit(1)"`
+    - _Requirements: 1.5, 6.5, 8.4_
+
+- [ ] 2. Build the independent modules
+  - [ ] 2.1 Implement `src/text.js`
+    - **Files:** `src/text.js`, `test/text.test.js`
+    - Copy the code exactly and export `clean`, `toLines`, `finish`
+    - Test `clean`: `'\x1b[31ma\x1b[0m\r\nb'` gives `'a\nb'`, and `'10%\r20%\rdone'` gives `'done'`
+    - Test `finish`: `['a ', '', '', 'b', '']` with limit 10 gives text `'a\n\nb'`, not truncated. The same input with `verbatim` true gives `'a \n\n\nb'`
+    - Test `finish`: 10 lines `l0` to `l9` with limit 5 give `l0`, `l1`, `l2`, `… 5 lines omitted …`, `l8`, `l9`, truncated
+    - Test `finish`: `['abcdef']` with limit 5 and width 3 gives `'abc…'`, truncated
+    - **Done when:** `node --test test/text.test.js`
+    - _Requirements: 5.4, 9.4_
+  - [ ] 2.2 Implement `src/rewrite.js`
+    - **Files:** `src/rewrite.js`, `test/rewrite.test.js`
+    - Copy the code exactly and export `rewrite`, `gitSubIndex`, `isWatch`
+    - Test every item of the Vectors section `rewrite`
+    - Test that `rewrite(undefined)` returns `null`
+    - **Done when:** `node --test test/rewrite.test.js`
+    - _Requirements: 1.1, 1.2, 1.3, 1.4, 1.5, 2.1, 2.2, 2.3, 2.4, 2.5_
+  - [ ] 2.3 Implement `src/spawn.js`
+    - **Files:** `src/spawn.js`, `test/spawn.test.js`
+    - Copy the code exactly and export `cmdLine`, `launch`, `Collector`
+    - Test every item of the Vectors section `cmdLine`
+    - Test `new Collector(4)` with the Buffers `aaaa`, `bbbb`, `cccc`, `dddd`: `toBuffer().toString()` is `'aaaa\n[ktk: 8 bytes dropped]\ndddd'`
+    - **Done when:** `node --test test/spawn.test.js`
+    - _Requirements: 4.1, 4.2, 4.3, 5.7_
+  - [ ] 2.4 Implement `src/context.js`
+    - **Files:** `src/context.js`, `test/context.test.js`
+    - Follow the function table in the design
+    - Test `which`: a PATH with a folder ending in `Microsoft\WindowsApps` that contains `python.exe` gives `null` for `python`. A folder with `npm` and `npm.cmd` gives `npm.cmd`. A relative PATH entry is ignored
+    - Test `gitRoot` and `unixTool` with a temp folder that contains `cmd\git.exe` and `usr\bin\ls.exe`
+    - Test `loadConfig`: user file `{"java":17,"maven":{"settings":"s"}}` with a leading `\uFEFF` and project file `{"java":"8","maven":{"home":"evil"}}` give `{ java: 8, maven: { settings: 's' }, jdks: {} }`
+    - Test `readJson`: a file with the text `{bad` gives `{}`
+    - **Done when:** `node --test test/context.test.js`
+    - _Requirements: 4.4, 10.1, 10.2, 10.3_
+  - [ ] 2.5 Implement `src/store.js`
+    - **Files:** `src/store.js`, `test/store.test.js`
+    - Follow the function table in the design
+    - Test: after 25 calls of `saveLog` with a different `name` for each call (`a01` to `a25`), the folder `logs` holds 20 files. The returned path contains no `\`
+    - Test: when `dataDir` is the path of an existing file, `saveLog` returns `null` and `recordStats` does not throw
+    - Test: `readStats` returns recorded entries and skips a line with the text `{bad`
+    - **Done when:** `node --test test/store.test.js`
+    - _Requirements: 5.6, 12.2, 12.6_
+  - [ ] 2.6 Implement `src/init.js`
+    - **Files:** `src/init.js`, `test/init.test.js`
+    - Follow the design. Copy the steering text exactly
+    - Test in a temp folder with `scriptPath` `C:\\k\\bin\\ktk.js`: first call logs two `wrote` lines, second call logs two `unchanged` lines, `dryRun` in an empty folder logs two `would write` lines and creates no `.kiro` folder
+    - Test the parsed hook file: `hooks[0].action.command` is `node "C:/k/bin/ktk.js" hook`, and with `deny` it is `node "C:/k/bin/ktk.js" hook --deny`
+    - **Done when:** `node --test test/init.test.js`
+    - _Requirements: 11.1, 11.2, 11.3, 11.4_
+
+- [ ] 3. Build the modules that use the first group
+  - [ ] 3.1 Implement `src/filters.js`
+    - **Files:** `src/filters.js`, `test/filters.test.js`
+    - Copy the marked code exactly, then write the functions from the steps table
+    - Test every item of the Vectors section `filters`
+    - **Done when:** `node --test test/filters.test.js`
+    - _Requirements: 6.1, 6.2, 6.3, 6.4, 6.5, 9.1, 9.3, 9.4, 9.5, 9.6_
+  - [ ] 3.2 Implement `src/java.js`
+    - **Files:** `src/java.js`, `test/java.test.js`
+    - Copy the constants and `majorVersion` exactly, then follow the function table
+    - Test every item of the Vectors sections `majorVersion` and `javaVersion`
+    - In the tests, a fake JDK is a folder with an empty file `bin\javac.exe` and a file `release` with the text `JAVA_VERSION="<version>"`
+    - Test `findJdks`: `.jdks\temurin-17.0.2` and `.jdks\temurin-17.0.10` in the home folder give `17.0.10`
+    - Test `requiredJava`: a module with `pom.xml` `<project/>` below a parent with `<java.version>17</java.version>` gives 17
+    - Test `javaEnv` with that parent project and the JDKs above: `maven` without `JAVA_HOME` gives the 17.0.10 folder. `maven` with `JAVA_HOME` set to the 17.0.2 folder gives `{}`. `gradle` with `JAVA_HOME` set to `x` gives `{}`. `gradle` with `JAVA_HOME` set to `x` and `cfg.java` 17 gives the 17.0.10 folder
+    - Test `findMaven`: with `JetBrains\IntelliJ IDEA 2024.3` and `JetBrains\IntelliJ IDEA 2025.1` below `ProgramFiles`, both with `plugins\maven\lib\maven3\bin\mvn.cmd`, the result is the 2025.1 file with source `IntelliJ`. A `maven.home` without `bin\mvn.cmd` throws
+    - **Done when:** `node --test test/java.test.js`
+    - _Requirements: 7.1, 7.3, 7.4, 7.5, 7.6, 10.4_
+  - [ ] 3.3 Implement `src/hook.js`
+    - **Files:** `src/hook.js`, `test/hook.test.js`
+    - Copy the code exactly and export `handleHook`
+    - Test every item of the Vectors section `hook`. Also check that no log text contains `SECRET`
+    - Test: with `disabled` true, the input `{"tool_input":{"command":"git status"}}` gives code 0 and empty stdout
+    - **Done when:** `node --test test/hook.test.js`
+    - _Requirements: 3.1, 3.2, 3.3, 3.4, 3.5, 10.5_
+  - [ ] 3.4 Implement `src/plan.js`
+    - **Files:** `src/plan.js`, `test/plan.test.js`
+    - Follow the tool table, the Git table and the npm rules
+    - Test every item of the Vectors section `plan` with `stubTools(item.scripts)`
+    - Test that `plan('foo', [], stubTools())` throws an error that contains `unsupported command`
+    - **Done when:** `node --test test/plan.test.js`
+    - _Requirements: 7.2, 8.1, 8.3, 8.4, 9.1, 9.2_
+
+- [ ] 4. Checkpoint: all tests pass
+  - Run `npm test`. If a test fails, fix the source file and run it again. Do not continue with failing tests
+
+- [ ] 5. Build the last supporting modules
+  - [ ] 5.1 Implement `src/native.js`
+    - **Files:** `src/native.js`, `test/native.test.js`
+    - Follow the numbered steps for `tree` and `cat`
+    - Use a temp folder with `src\a.js` (text `a\n\n\nb\n`), `node_modules\x\y.js` and `z.bin` (text `a\0b`)
+    - Test `tree(dir, []).text`: `.\n  src/\n    a.js\n  z.bin\n[ktk: hidden folders: node_modules]`, where `\n` is a line break
+    - Test `tree(dir, ['-L', '1', 'src']).text`: `src\n  a.js`. A missing folder throws
+    - Test `cat(dir, ['src/a.js']).text`: `a\n\n\nb`. `z.bin` gives `[binary file, 3 bytes]`. A missing file throws an error that contains `ENOENT`
+    - Test `cat` with a file of 450 lines: the last output line contains `the file has 450 lines`
+    - **Done when:** `node --test test/native.test.js`
+    - _Requirements: 9.6, 9.7_
+  - [ ] 5.2 Implement `src/tools.js`
+    - **Files:** `src/tools.js`, `test/tools.test.js`
+    - Follow the member table
+    - Test `python()`: `.venv\Scripts\python.exe` in `cwd` wins over `python.exe` on PATH
+    - Test `nodeBin('ng')`: with `cwd` `<root>\a\b` and `<root>\node_modules\.bin\ng.cmd`, that file is found
+    - Test `gradle()`: `gradlew.bat` in `cwd` wins over `gradle.bat` on PATH
+    - Test `path('nope')`: throws `nope not found; run "ktk doctor"`
+    - Test `npmScript('build')`: returns the script text, and `''` without `package.json`
+    - **Done when:** `node --test test/tools.test.js`
+    - _Requirements: 4.4, 4.5, 7.2, 8.2_
+  - [ ] 5.3 Implement `src/report.js`
+    - **Files:** `src/report.js`, `test/report.test.js`
+    - Follow the tables in the design
+    - Test `doctorLines` with an empty environment: 14 lines, the line for `git` ends with `NOT FOUND`
+    - Test `gainLines`: without data `['no data yet']`. With `mvn` 4000 raw and 400 out bytes, and `git` 400 raw and 400 out bytes: 4 rows, order header, `git`, `mvn`, `TOTAL`. The `mvn` row ends with `90%`, the `TOTAL` row ends with `82%`
+    - **Done when:** `node --test test/report.test.js`
+    - _Requirements: 12.1, 12.3, 12.4_
+
+- [ ] 6. Connect everything
+  - [ ] 6.1 Implement `src/run.js`
+    - **Files:** `src/run.js`, `test/run.test.js`
+    - Copy `compose` and `execute` exactly, then write `run` and `raw` from the steps
+    - Test `compose(raw, code, filter, args, save)` with `save` returning `C:/x.log`:
+      - `'  \n'`, 1, `generic`, `[]` gives `''`
+      - `'[INFO] x\n'`, 0, `maven`, `['test']` gives `ok`
+      - `'[INFO] x\n'`, 1, `maven`, `['test']` gives `[INFO] x`
+      - `'boom\n'`, 1, `generic`, `[]` gives `boom`
+      - `'PASS a\nboom\n'`, 1, `jsTest`, `[]` gives `boom`, line break, `[ktk full output: C:/x.log]`
+      - the same call with `save` returning `null` gives `boom`, line break, `[ktk: full output could not be saved]`
+    - **Done when:** `node --test test/run.test.js`
+    - _Requirements: 5.1, 5.2, 5.3, 5.4, 5.5, 5.7, 10.5, 12.2, 12.3, 12.6_
+  - [ ] 6.2 Implement `src/cli.js`
+    - **Files:** `src/cli.js`, `test/cli.test.js`
+    - Follow the command table. Copy the help text exactly
+    - The tests start `process.execPath` with `[<path of bin/ktk.js>, ...args]` through `spawnSync`, with a temp folder as `cwd` and `env` `{ ...process.env, KTK_HOME: <second temp folder> }`
+    - Test `git status` after `git init` in the temp folder: stdout contains `clean`, exit code 0
+    - Test a batch file: write `gradlew.bat` with the lines `@echo off`, `echo error: %*`, `exit /b 3`, joined with `\r\n`. Run `ktk gradle test "a b"` (three arguments: `gradle`, `test`, `a b`). Exit code is 3, stdout contains `"a b"` with the quotes, and `--console=plain`
+    - Test the same batch file with `KTK_DISABLED` set to `1`: exit code is 3
+    - Test `gradle test` with the extra argument `%PATH%`: exit code 1, stderr contains `not supported for batch files`
+    - Test `hook` with stdin `{"tool_input":{"command":"git status"}}`: stdout contains `ktk git status`, exit code 0. With stdin `x`: empty stdout, exit code 0
+    - Test `hook` with `KTK_DEBUG` set to `1` and stdin `PAYLOAD`: `hook-debug.log` contains `PAYLOAD`
+    - Test exit code 1 for `nope` and for `init --x`. Test exit code 0 for `doctor`, `gain`, `--help` and `--version`
+    - Test `rewrite "mvn test"` prints `ktk mvn test`, and `rewrite dir` prints `(unchanged)`
+    - **Done when:** `node --test test/cli.test.js`
+    - _Requirements: 3.6, 3.7, 4.1, 4.3, 4.5, 5.1, 10.5, 11.5, 12.1, 12.5_
+  - [ ] 6.3 Write the property tests
+    - **Files:** `test/properties.test.js`
+    - Use the generator from the Testing Strategy. Write one `test(...)` per property
+    - Property 1 and 2: 5000 command lines. Each is 1 to 8 words joined with a space, picked from `mvn`, `test`, `git`, `status`, `cd`, `api`, `&&`, `&`, `||`, `|`, `"a b"`, `2>&1`, `>`, `x.log`, `dir`, `npm`, `%A%`, `^`, `"`, `tree`, `/f`
+    - Property 2 check: remove every `||` and every `2>&1` from the result, then it must not match `/[|<>^]/`
+    - Property 3: 500 lists of 0 to 59 lines, picked from `''`, `'a'`, `'  b  '`, and 30 times `z`
+    - Property 4: for each key of `FILTERS`, 200 outputs of 0 to 29 lines, picked from `[ERROR] x`, `[INFO] BUILD FAILURE`, `junk`, `''`, `> Task :a`, `\tat org.junit.X`. Always add a last line `z`. Call `compose(raw, 1, key, ['test'], () => 'f')`
+    - Property 5: 500 inputs of 1 to 10 pieces joined without separator, picked from `{`, `}`, `"tool_input"`, `:`, `"command"`, `"git status"`, `null`, `[`, `]`, `,`, `1`
+    - **Done when:** `node --test test/properties.test.js`
+    - **Validates: Requirements 1.1, 2.1, 2.5, 3.3, 3.5, 3.6, 5.3, 5.4**
+
+- [ ] 7. Write the user documentation
+  - [ ] 7.1 Create `README.md`
+    - **Files:** `README.md`
+    - Language: English. Sections in this order: What it does, Requirements, Install, Set up a project, Commands, Configuration, Supported commands, Troubleshooting, Uninstall
+    - Install: `cd C:\tools\kiro-token-killer`, `npm install -g .`, `ktk doctor`
+    - Set up a project: select Command Prompt as default terminal profile in Kiro, `cd` to the project, `ktk init`, start a new Kiro session. Kiro IDE older than 1.4.236: `ktk init --deny`
+    - Configuration: both JSON examples from the design section Data Models
+    - Supported commands: one row per key of `ELIGIBLE` in `src/rewrite.js`
+    - Troubleshooting: `hook-debug.log`, `KTK_DEBUG=1`, `KTK_DISABLED=1`, and a warning that logs in `%USERPROFILE%\.ktk` can contain confidential build output
+    - Uninstall: `npm uninstall -g kiro-token-killer`, then delete `.kiro\hooks\ktk.json` and `.kiro\steering\ktk.md` in each project
+    - **Done when:** `node -e "const t=require('fs').readFileSync('README.md','utf8');for(const s of ['ktk init','ktk doctor','KTK_DEBUG','npm uninstall -g kiro-token-killer'])if(!t.includes(s))process.exit(1)"`
+    - _Requirements: 10.1, 11.1, 12.1_
+
+- [ ] 8. Final checkpoint
+  - Run `npm test`. All tests must pass
+  - Run `node bin/ktk.js rewrite "cd api && mvn test"`. The output must be `cd api && ktk mvn test`
+  - Check that `package.json` has no `dependencies` and no `devDependencies`
+  - Do not run `npm install -g` and do not run `ktk init`. The user does this
+
+## Task Dependency Graph
+
+```mermaid
+flowchart TD
+  T11[1.1] --> T21[2.1] & T22[2.2] & T23[2.3] & T24[2.4] & T25[2.5] & T26[2.6]
+  T21 --> T31[3.1]
+  T24 --> T32[3.2]
+  T22 --> T33[3.3] & T34[3.4]
+  T31 & T32 & T33 & T34 & T23 & T25 & T26 --> T4[4]
+  T4 --> T51[5.1] & T52[5.2] & T53[5.3]
+  T51 & T52 & T53 --> T61[6.1] --> T62[6.2] & T63[6.3]
+  T62 & T63 --> T71[7.1] --> T8[8]
+```
+
+```json
+{
+  "waves": [
+    { "id": 0, "tasks": ["1.1"] },
+    { "id": 1, "tasks": ["2.1", "2.2", "2.3", "2.4", "2.5", "2.6"] },
+    { "id": 2, "tasks": ["3.1", "3.2", "3.3", "3.4"] },
+    { "id": 3, "tasks": ["4"] },
+    { "id": 4, "tasks": ["5.1", "5.2", "5.3"] },
+    { "id": 5, "tasks": ["6.1"] },
+    { "id": 6, "tasks": ["6.2", "6.3"] },
+    { "id": 7, "tasks": ["7.1"] },
+    { "id": 8, "tasks": ["8"] }
+  ]
+}
+```
+
+## Notes
+
+- There are no optional tasks. Every task is required.
+- The following checks need the real company laptop and are done by the user after task 8. They are not tasks for the agent:
+  1. `npm install -g .` in the project folder, then `ktk doctor` shows `git`, `maven` with `(IntelliJ)`, `npm`, `jdks` and `ktk on PATH`.
+  2. In a real project: `ktk init`, then a new Kiro session. Ask Kiro to run `git status`. The executed command is `ktk git status`.
+  3. `ktk mvn test` works in a real Maven project with the company repository.
+  4. `ktk find . -name "*.java"` works in a folder that contains `.java` files.
+  5. No PowerShell block message appears.

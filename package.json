@@ -1,0 +1,11 @@
+{
+  "name": "kiro-token-killer",
+  "version": "0.1.0",
+  "description": "Shortens command output before Kiro reads it",
+  "private": true,
+  "license": "UNLICENSED",
+  "bin": { "ktk": "bin/ktk.js" },
+  "files": ["bin", "src"],
+  "engines": { "node": ">=18" },
+  "scripts": { "test": "node --test" }
+}

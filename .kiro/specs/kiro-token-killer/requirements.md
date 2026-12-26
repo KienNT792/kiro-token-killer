@@ -1,0 +1,196 @@
+# Requirements Document
+
+## Introduction
+
+Kiro Token Killer (`ktk`) is a command line tool for Windows. It runs a developer command, shortens the output before Kiro reads it, keeps the exit code, and saves the full output when information was removed. A Kiro `PreToolUse` hook changes supported commands to their `ktk` form, for example `mvn test` becomes `ktk mvn test`.
+
+Target environment: Windows 11, Kiro IDE 1.4.236 or later, terminal profile Command Prompt (`cmd.exe`), Node.js 18 or later. PowerShell is blocked by company policy.
+
+### Fixed Decisions
+
+These decisions are final. Do not ask about them and do not replace them.
+
+| # | Topic | Decision |
+|---|---|---|
+| D1 | Language | JavaScript, CommonJS, `'use strict'`. No TypeScript, no build step |
+| D2 | Dependencies | None. No `dependencies`, no `devDependencies`. Only Node built-in modules |
+| D3 | Test runner | `node:test` and `node:assert`, started with `npm test` |
+| D4 | Agent support | Kiro IDE only |
+| D5 | Shell syntax | `cmd.exe` only |
+| D6 | Maven | Maven bundled with IntelliJ IDEA. `mvnw` is never run, because recent `mvnw.cmd` scripts call PowerShell |
+| D7 | Gradle | `gradlew.bat` in the current folder, otherwise `gradle` from PATH |
+| D8 | User data folder | `%USERPROFILE%\.ktk`, or the value of the environment variable `KTK_HOME` |
+| D9 | Output encoding | UTF-8 |
+| D10 | Timeout | None. `ktk` waits until the command ends |
+| D11 | stdout and stderr | Merged in arrival order and printed to stdout |
+| D12 | Unknown situation in the hook | Leave the command unchanged |
+
+### Out of Scope
+
+Kiro CLI, Claude Code, Git Bash syntax, macOS, Linux, pnpm, yarn, docker, kubectl, a configuration UI, publishing to a registry, any network call made by `ktk` itself.
+
+## Glossary
+
+- **KTK**: The command line tool described in this document.
+- **Hook**: The command `ktk hook`, started by Kiro before each shell command.
+- **Rewriter**: The function that turns a command line into its `ktk` form.
+- **Runner**: The part of KTK that starts a tool and prints the shortened output.
+- **Filter**: A function that turns raw output into shortened output.
+- **Tool**: One of `git`, `mvn`, `gradle`, `npm`, `ng`, `jest`, `vitest`, `tsc`, `eslint`, `prettier`, `pytest`, `mypy`, `ruff`, `pip`, `ls`, `tree`, `cat`, `find`, `grep`, `rg`.
+- **Live mode**: The tool writes directly to the terminal. KTK does not capture or filter the output.
+- **Truncated**: Useful lines or characters were removed because of a size limit. Removing known noise is not truncation.
+- **Full log**: A file with the complete captured output of one command.
+- **Vectors**: The file `test/vectors.json` with inputs and exact expected results.
+
+## Requirements
+
+### Requirement 1: Rewrite supported commands
+
+**User Story:** As a developer using Kiro, I want supported commands to run through KTK automatically, so that I do not have to change my prompts.
+
+#### Acceptance Criteria
+
+1. WHEN the Rewriter receives a command line that contains an eligible Tool command, THE Rewriter SHALL return the command line with that Tool command replaced by its `ktk` form and all other text unchanged.
+2. WHEN a command line contains several commands joined by `&&`, `||` or `&` outside double quotes, THE Rewriter SHALL evaluate each command separately.
+3. WHEN an eligible command ends with `2>&1`, THE Rewriter SHALL remove `2>&1` from that command.
+4. WHEN a command starts with `mvnw`, `gradlew`, `pip3`, `type`, `npx <tool>` or `python -m <module>` as listed in the design, THE Rewriter SHALL use the matching Tool name.
+5. THE Rewriter SHALL produce exactly the result listed in the `rewrite` section of the Vectors for every listed input.
+
+### Requirement 2: Leave unsafe commands unchanged
+
+**User Story:** As a developer, I want risky or unclear commands to stay as they are, so that KTK never changes what a command does.
+
+#### Acceptance Criteria
+
+1. IF a command line contains `^`, `\"` or a line break anywhere, or contains a pipe, a parenthesis, `<` or `>` outside double quotes other than a final `2>&1`, THEN THE Rewriter SHALL return no rewrite.
+2. IF a command changes a repository or publishes something (`git push`, `git commit`, `git checkout`, `mvn deploy`, `gradle publish`), THEN THE Rewriter SHALL leave it unchanged.
+3. IF a command starts a server or a watch mode, THEN THE Rewriter SHALL leave it unchanged.
+4. IF a command uses the Windows form of `find` or `tree`, such as `find "text" file` or `tree /f`, THEN THE Rewriter SHALL leave it unchanged.
+5. WHEN the input is already in `ktk` form, THE Rewriter SHALL return no rewrite.
+
+### Requirement 3: Kiro hook
+
+**User Story:** As a developer, I want the hook to be reliable, so that a problem in KTK never stops Kiro.
+
+#### Acceptance Criteria
+
+1. WHEN the Hook receives JSON with a string in `tool_input.command` and the Rewriter returns a rewrite, THE Hook SHALL print `hookSpecificOutput.updatedInput` containing every original `tool_input` field with only `command` changed, and exit with code 0.
+2. THE Hook SHALL NOT print a `permissionDecision` field.
+3. WHEN the Rewriter returns no rewrite, THE Hook SHALL print nothing and exit with code 0.
+4. WHILE the option `--deny` is set, WHEN the Rewriter returns a rewrite, THE Hook SHALL print the rewritten command to stderr and exit with code 2.
+5. IF the input is not valid JSON or has no string in `tool_input.command`, THEN THE Hook SHALL write one diagnostic line with field names only to `hook-debug.log`, print nothing and exit with code 0.
+6. IF an unexpected error occurs, THEN THE Hook SHALL exit with code 0.
+7. WHERE the environment variable `KTK_DEBUG` is `1`, THE Hook SHALL append the complete input to `hook-debug.log`.
+
+### Requirement 4: Run tools without PowerShell
+
+**User Story:** As a developer on a restricted laptop, I want KTK to start tools without PowerShell, so that company policy does not block it.
+
+#### Acceptance Criteria
+
+1. THE Runner SHALL start `.exe` files directly and `.cmd` or `.bat` files through `cmd.exe /d /s /c`.
+2. THE Runner SHALL NOT start `powershell`, `pwsh` or a `.ps1` file.
+3. IF an argument for a `.cmd` or `.bat` file contains `"`, `%`, a line break or a NUL character, THEN THE Runner SHALL stop with an error before starting the tool.
+4. THE Runner SHALL search executables only in absolute PATH folders and in the folders listed in the design, never in the current folder except for `gradlew.bat`.
+5. IF a required executable is missing, THEN THE Runner SHALL print an error that names it and suggests `ktk doctor`, and exit with code 1.
+
+### Requirement 5: Preserve results
+
+**User Story:** As a developer, I want correct exit codes and access to the full output, so that Kiro can trust and investigate the result.
+
+#### Acceptance Criteria
+
+1. WHEN a tool ends, THE Runner SHALL exit with the exit code of the tool.
+2. IF a tool cannot be started, THEN THE Runner SHALL exit with code 127.
+3. IF a tool fails and produced output, THEN THE Runner SHALL print at least one line of that output.
+4. WHEN the output was Truncated, or the tool failed and the Filter removed text, THE Runner SHALL save the Full log and print `[ktk full output: <path>]` as the last line.
+5. WHEN a tool succeeds, produced output and the Filter removed all of it, THE Runner SHALL print `ok`.
+6. THE Runner SHALL keep the newest 20 Full logs and delete older ones.
+7. WHILE the captured output is larger than 20 MiB, THE Runner SHALL keep the first 10 MiB and at least the last 10 MiB.
+
+### Requirement 6: Java builds
+
+**User Story:** As a Java developer, I want short Maven and Gradle output that keeps every failure, so that Kiro can fix the build.
+
+#### Acceptance Criteria
+
+1. WHEN a Maven lifecycle goal runs, THE Filter SHALL keep compile errors with their detail lines, failed tests with the application stack frames, `Caused by:` lines, test totals, the reactor summary and the build result, and SHALL remove download and progress lines.
+2. WHEN a Gradle task runs, THE Filter SHALL keep failed tasks, failed tests, compile errors, the `What went wrong` block and the build result.
+3. WHEN Maven prints a compile error twice, THE Filter SHALL keep it once.
+4. WHEN a Maven goal outside the lifecycle list runs, THE Filter SHALL only apply the general size limits.
+5. THE Filter SHALL produce exactly the result listed in the `filters` section of the Vectors for every listed input.
+
+### Requirement 7: Maven and JDK selection
+
+**User Story:** As a developer with Java 8, 17, 21 and 25 projects, I want KTK to pick the right Maven and JDK, so that builds work without manual setup.
+
+#### Acceptance Criteria
+
+1. THE Runner SHALL select Maven in this order: `maven.home` from the user configuration, the newest IntelliJ IDEA installation, `MAVEN_HOME`, PATH.
+2. WHERE `maven.settings` is set in the user configuration, THE Runner SHALL pass it to Maven with `-s`.
+3. WHEN Maven runs and the required Java version differs from the version of `JAVA_HOME`, THE Runner SHALL set `JAVA_HOME` for that process to an installed JDK with the required version.
+4. WHEN Gradle runs and `JAVA_HOME` is set, THE Runner SHALL keep `JAVA_HOME` unless the configuration sets `java`.
+5. IF no JDK with the required version is installed, THEN THE Runner SHALL leave `JAVA_HOME` unchanged.
+6. THE Runner SHALL read the required version from the configuration, then from `pom.xml`, then from `build.gradle` or `build.gradle.kts`, starting in the current folder and going up at most three parent folders.
+
+### Requirement 8: Front-end and Python tools
+
+**User Story:** As a full-stack developer, I want short output for Angular, JavaScript and Python tools, so that Kiro sees only failures and totals.
+
+#### Acceptance Criteria
+
+1. WHEN `ng`, `npm`, `jest`, `vitest`, `tsc`, `eslint` or `prettier` runs, THE Runner SHALL use the Filter assigned in the design.
+2. WHEN `pytest`, `mypy` or `pip` runs, THE Runner SHALL start it as a module of the project virtual environment if one exists, otherwise of the Python on PATH.
+3. IF an npm script would start a server or a watch mode, THEN THE Runner SHALL use Live mode.
+4. THE Runner SHALL use the executable, arguments, Filter and mode listed in the `plan` section of the Vectors for every listed input.
+
+### Requirement 9: Git and file tools
+
+**User Story:** As a developer, I want compact Git and file output, so that exploring a repository uses fewer tokens.
+
+#### Acceptance Criteria
+
+1. WHEN `git status` runs without options, THE Runner SHALL print the branch line and one line per changed file, or `clean` when nothing changed.
+2. WHEN `git log` runs without a limit, THE Runner SHALL limit it to 20 commits and state the limit in the output.
+3. WHEN a file in `git diff` has more than 150 lines, THE Filter SHALL keep the first 150 and print the number of removed lines.
+4. THE Filter for `git diff` SHALL keep blank lines and trailing spaces inside the diff.
+5. WHEN a search finds more than 10 matches in one file, THE Filter SHALL keep the first 10 and print the number of remaining matches.
+6. WHEN `tree` or `find` skips build or dependency folders, THE output SHALL state that paths were hidden.
+7. WHEN `cat` reads a file with more than 400 lines, THE output SHALL be shortened and state the total number of lines.
+
+### Requirement 10: Configuration
+
+**User Story:** As a developer, I want a small configuration file, so that I can adapt KTK to company paths.
+
+#### Acceptance Criteria
+
+1. THE Runner SHALL read optional settings from `config.json` in the user data folder.
+2. THE Runner SHALL read only the key `java` from `.ktk.json` in the current folder and ignore every other key in that file.
+3. IF a configuration file is not valid JSON, THEN THE Runner SHALL print a warning to stderr and continue without it.
+4. IF `maven.home` is set and contains no `bin\mvn.cmd`, THEN THE Runner SHALL stop with an error and exit code 1.
+5. WHERE the environment variable `KTK_DISABLED` is `1`, THE Hook SHALL rewrite nothing and THE Runner SHALL use Live mode.
+
+### Requirement 11: Project setup for Kiro
+
+**User Story:** As a developer, I want one command that sets up a project, so that Kiro uses KTK and follows its rules.
+
+#### Acceptance Criteria
+
+1. WHEN `ktk init` runs, THE KTK SHALL write `.kiro/hooks/ktk.json` and `.kiro/steering/ktk.md` in the current folder with the exact content defined in the design.
+2. WHEN a file already has the expected content, THE KTK SHALL print `unchanged` for it and not write it.
+3. WHERE `--dry-run` is set, THE KTK SHALL print the planned files and write nothing.
+4. WHERE `--deny` is set, THE KTK SHALL add `--deny` to the hook command.
+5. IF an unknown option is given, THEN THE KTK SHALL print an error and exit with code 1.
+
+### Requirement 12: Diagnostics and statistics
+
+**User Story:** As a developer, I want to check the setup and the savings, so that I can decide whether KTK is worth using.
+
+#### Acceptance Criteria
+
+1. WHEN `ktk doctor` runs, THE KTK SHALL print one line for each check listed in the design, use `NOT FOUND` for missing items and exit with code 0.
+2. WHEN a command ran outside Live mode, THE Runner SHALL append its name and byte counts to `stats.jsonl`.
+3. THE statistics SHALL NOT contain arguments, paths or output.
+4. WHEN `ktk gain` runs, THE KTK SHALL print runs, estimated tokens and the saved percentage per command and in total, using bytes divided by 4 as the estimate.
+5. WHEN `ktk rewrite "<command>"` runs, THE KTK SHALL print the rewritten command or `(unchanged)`.
+6. IF writing statistics or logs fails, THEN THE Runner SHALL still print the output and return the correct exit code.
