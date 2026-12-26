@@ -6,6 +6,8 @@
 
 - No dependencies, no PowerShell. No network calls, except `ktk update`, which uses `git fetch`.
 - Failures, compile errors and totals are kept. Download lines, progress and passed tests are removed.
+- Source code (`git diff`, `git show`, `cat`) and search results are never shortened, only divided into pages.
+- Output below 1500 characters, and output that would become less than 20 percent shorter, is printed as it is.
 - Passwords, phone numbers, addresses and other sensitive data are masked before Kiro reads the output.
 - Commands that change a repository, publish or start a server are left unchanged.
 
@@ -68,7 +70,8 @@ The generated hook contains your local install path, so do not commit a project'
 | `ktk uninstall --all [--dry-run]` | Remove every setup and all `ktk` data |
 | `ktk update [--check \| --refresh]` | Get the newest version and refresh every setup |
 | `ktk doctor` | Show detected tools |
-| `ktk gain` | Show estimated savings (bytes divided by 4) |
+| `ktk gain` | Show estimated savings (bytes divided by 4). This is not a saving of costs, see [Does it save credits?](#does-it-save-credits) |
+| `ktk gain --recovery` | Show how often output had to be fetched again |
 
 ## Configuration
 
@@ -76,6 +79,7 @@ Optional file `%USERPROFILE%\.ktk\config.json`:
 
 ```json
 {
+  "mode": "filter",
   "java": 17,
   "maven": {
     "home": "C:/Program Files/JetBrains/IntelliJ IDEA/plugins/maven/lib/maven3",
@@ -85,10 +89,12 @@ Optional file `%USERPROFILE%\.ktk\config.json`:
 }
 ```
 
-Optional file `.ktk.json` in a project. Only `java` is read:
+`mode` is `filter` (default) or `mask-only`. In the mode `mask-only`, `ktk` runs the command as typed, prints the complete output and only masks sensitive data.
+
+Optional file `.ktk.json` in a project. Only `java` and `mode` are read:
 
 ```json
-{ "java": 8 }
+{ "java": 8, "mode": "mask-only" }
 ```
 
 Maven is taken from `maven.home`, then the newest IntelliJ IDEA, then `MAVEN_HOME`, then PATH. `mvnw` is never run, because recent `mvnw.cmd` scripts call PowerShell. The JDK is selected from `pom.xml` or `build.gradle`.
@@ -143,11 +149,18 @@ src/main/java/com/acme/order/
 [ktk: 3 paths as a tree]
 ```
 
+When many tests fail with the same error, the error is printed once, followed by the names of all other tests:
+
+```text
+[ktk: the same error in 401 more tests:]
+  org.jsoup.select.CssTest: firstChild, lastChild, root
+```
+
 Search results print each file name once, above its matches. When lines are hidden, a marker shows which ones, and the last line names the command that prints them:
 
 ```text
-… lines 201-640 hidden …
-[ktk: lines 201-640 of 640 hidden; show them: ktk show k7f3 201-640]
+… lines 401-640 hidden …
+[ktk: lines 401-640 of 640 hidden; show them: ktk show k7f3 401-640]
 ```
 
 `ktk show` prints at most 400 lines per call and does not run the original command again.
@@ -197,6 +210,12 @@ Limits:
 - A name, address or landline number in free text without a field name is not recognized, and neither is a value in a table column, for example `| password | abc |`. This is not a replacement for a data loss prevention system.
 - Some harmless values with a sensitive name are masked, too, for example a parser variable `lastToken = "?x"`.
 - `ktk raw` prints complete lines, so a prompt without a line break is not visible.
+
+## Does it save credits?
+
+That is not proven yet. Published measurements of a similar tool found that removing output did not reliably lower the costs, because an agent that misses something runs the command again ([arXiv 2607.12161](https://arxiv.org/abs/2607.12161), [JetBrains](https://blog.jetbrains.com/ai/2026/07/rtk-claude-code-token-savings/), [GitHub](https://github.blog/ai-and-ml/github-copilot/how-we-make-ai-coding-more-cost-efficient-without-sacrificing-task-quality/)). Version 1.0.0 therefore removes only what is certainly noise.
+
+The folder [`bench`](bench/README.md) contains an offline benchmark on five public projects and an A/B measurement with real Kiro credits. If the credits are not lower for your work, use the mode `mask-only`.
 
 ## Troubleshooting
 

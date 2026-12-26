@@ -1,0 +1,179 @@
+'use strict';
+// A/B measurement in Kiro: the same repair task with ktk in the modes "filter" and "mask-only".
+// The credits come from the Kiro window, because no interface reports them.
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { spawnSync } = require('child_process');
+const repos = require('./cases');
+const tasks = require('./tasks');
+const { createContext } = require('../src/context');
+const { readStats } = require('../src/store');
+const { countRecovery } = require('../src/report');
+
+const ROOT = process.env.KTK_AB || path.join(os.homedir(), 'ktk-ab');
+const RESULTS = path.join(ROOT, 'results.jsonl');
+const CURRENT = path.join(ROOT, 'current.json');
+const MODES = ['filter', 'mask-only'];
+const USAGE = `usage:
+  node bench/ab.js plan                          order of all runs
+  node bench/ab.js start <task> <mode>           prepare a folder and print the prompt
+  node bench/ab.js finish <credits>              check the result and store it
+  node bench/ab.js report                        compare both modes
+  node bench/ab.js verify [task]                 prove that every fault is found by its check
+tasks: ${tasks.map((t) => t.id).join(' ')}
+modes: ${MODES.join(' ')}`;
+
+const say = (text) => process.stdout.write(`${text}\n`);
+const run = (command, cwd, quiet) => spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"${command}"`], {
+  cwd, windowsVerbatimArguments: true, stdio: quiet ? 'ignore' : 'inherit', timeout: 20 * 60 * 1000,
+}).status;
+const git = (cwd, ...args) => {
+  const r = spawnSync('git', ['-c', 'core.longpaths=true', '-c', 'core.autocrlf=false', '-c', 'user.name=bench', '-c', 'user.email=bench@example.com', ...args], { cwd, encoding: 'utf8', maxBuffer: 1 << 28 });
+  if (r.status !== 0) throw new Error(`git ${args[0]} failed: ${r.stderr}`);
+  return r.stdout.trim();
+};
+const results = () => { try { return fs.readFileSync(RESULTS, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
+
+// One prepared copy of each repository, with its dependencies.
+function cache(name) {
+  const repo = repos.find((r) => r.name === name);
+  const dir = path.join(ROOT, 'cache', name);
+  if (fs.existsSync(path.join(dir, '.git', 'ready'))) return dir;
+  fs.rmSync(dir, { recursive: true, force: true });
+  fs.mkdirSync(dir, { recursive: true });
+  git(dir, 'init', '-q');
+  git(dir, 'fetch', '-q', '--depth', '1', repo.url, repo.sha);
+  git(dir, 'checkout', '-q', 'FETCH_HEAD');
+  for (const command of repo.setup.filter((c) => !c.startsWith('gradlew'))) if (run(command, dir) !== 0) throw new Error(`setup failed: ${command}`);
+  fs.writeFileSync(path.join(dir, '.git', 'ready'), '');
+  return dir;
+}
+
+function inject(task, dir) {
+  for (const [file, from, to] of task.edits) {
+    const full = path.join(dir, file);
+    const text = fs.readFileSync(full, 'utf8');
+    if (!text.includes(from)) throw new Error(`edit does not apply: ${file}`);
+    fs.writeFileSync(full, text.replace(from, () => to));
+  }
+}
+
+const find = (id) => { const task = tasks.find((t) => t.id === id); if (!task) throw new Error(USAGE); return task; };
+
+function start(id, mode) {
+  const task = find(id);
+  if (!MODES.includes(mode)) throw new Error(USAGE);
+  const dir = path.join(ROOT, 'runs', `${id}-${mode}-${Date.now()}`);
+  fs.cpSync(cache(task.repo), dir, { recursive: true });
+  inject(task, dir);
+  // A new history with one commit, so that "git diff" does not reveal the fault.
+  fs.rmSync(path.join(dir, '.git'), { recursive: true, force: true });
+  git(dir, 'init', '-q');
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-q', '-m', 'Initial commit');
+  fs.writeFileSync(path.join(dir, '.ktk.json'), `${JSON.stringify({ mode })}\n`);
+  fs.appendFileSync(path.join(dir, '.git', 'info', 'exclude'), '.ktk.json\n');
+  fs.writeFileSync(CURRENT, JSON.stringify({ id, mode, dir, start: Date.now() }));
+  say(`\nFolder: ${dir}\n\n1. Open this folder in Kiro and start a new session.\n2. Use the same model and settings in every run.\n3. Write down the credits, then send exactly this prompt and nothing else:\n\n${task.prompt}\n\n4. When Kiro stops, run: node bench/ab.js finish <credits used>`);
+}
+
+function finish(credits) {
+  if (!(credits >= 0)) throw new Error(USAGE);
+  const { id, mode, dir, start: from } = JSON.parse(fs.readFileSync(CURRENT, 'utf8'));
+  const task = find(id);
+  const until = Date.now();
+  const changed = git(dir, 'status', '--porcelain').split('\n').filter(Boolean).map((l) => l.slice(3));
+  const testsChanged = changed.filter((f) => /(^|\/)src\/test\/|\.spec\.ts$/.test(f));
+  say(`checking: ${task.check}`);
+  const passed = run(task.check, dir, true) === 0;
+  const stats = readStats(createContext()).filter((r) => r.t >= from && r.t <= until);
+  const tools = stats.filter((r) => !['show', 'raw'].includes(r.cmd));
+  const result = {
+    id, mode, credits, success: passed && testsChanged.length === 0, minutes: Math.round((until - from) / 6000) / 10,
+    ktkRuns: tools.length, ktkMode: [...new Set(tools.map((r) => r.mode))], shortened: countRecovery(stats).cut, fetchedAgain: countRecovery(stats).total,
+  };
+  fs.appendFileSync(RESULTS, `${JSON.stringify(result)}\n`);
+  fs.rmSync(CURRENT);
+  say(`stored: ${JSON.stringify(result)}`);
+  if (testsChanged.length) say(`counted as failed, because tests were changed: ${testsChanged.join(', ')}`);
+  if (tools.length === 0) say('warning: no command passed through ktk; is the hook installed ("ktk doctor")?');
+  if (tools.some((r) => r.mode !== mode)) say('warning: ktk used another mode; repeat this run');
+}
+
+const median = (list) => { const s = [...list].sort((a, b) => a - b); const m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
+const mean = (list) => list.reduce((a, b) => a + b, 0) / list.length;
+
+// Probability of a result at least this uneven when both modes are equally good (sign test).
+function signTest(a, b) {
+  const n = a + b;
+  let p = 0;
+  let c = 1;
+  for (let k = 0; k <= Math.min(a, b); k++) { p += c / 2 ** n; c = (c * (n - k)) / (k + 1); }
+  return Math.min(1, 2 * p);
+}
+
+function reportLines(all) {
+  const rows = [];
+  for (const t of tasks) {
+    const [a, b] = MODES.map((m) => all.filter((r) => r.id === t.id && r.mode === m));
+    if (a.length && b.length) rows.push({ id: t.id, a, b, credits: [a, b].map((x) => mean(x.map((r) => r.credits))) });
+  }
+  if (rows.length === 0) return ['no task was run in both modes yet'];
+  const rate = (i) => mean(rows.map((r) => mean([r.a, r.b][i].map((x) => Number(x.success)))));
+  const change = rows.filter((r) => r.credits[1] > 0).map((r) => r.credits[0] / r.credits[1] - 1);
+  const cheaper = change.filter((c) => c < 0).length;
+  const dearer = change.filter((c) => c > 0).length;
+  const filterRuns = rows.flatMap((r) => r.a);
+  const again = filterRuns.reduce((n, r) => n + r.fetchedAgain, 0) / Math.max(1, filterRuns.reduce((n, r) => n + r.ktkRuns, 0));
+  const pct = (n) => `${n > 0 ? '+' : ''}${Math.round(n * 1000) / 10}%`;
+  const verdict = (ok) => (ok ? 'reached' : 'NOT reached');
+  return [
+    '| Task | Credits filter | Credits mask-only | Change | Success filter | Success mask-only |', '|---|---|---|---|---|---|',
+    ...rows.map((r) => `| ${r.id} | ${r.credits[0].toFixed(2)} | ${r.credits[1].toFixed(2)} | ${r.credits[1] ? pct(r.credits[0] / r.credits[1] - 1) : '-'} | ${r.a.filter((x) => x.success).length}/${r.a.length} | ${r.b.filter((x) => x.success).length}/${r.b.length} |`),
+    '',
+    `Median change of credits: ${change.length ? pct(median(change)) : '-'} (${cheaper} tasks cheaper, ${dearer} more expensive, sign test p = ${signTest(cheaper, dearer).toFixed(2)})`,
+    `Credits not higher:       ${verdict(change.length > 0 && median(change) <= 0)}`,
+    `Success not lower:        ${verdict(rate(0) >= rate(1))} (${pct(rate(0)).replace('+', '')} and ${pct(rate(1)).replace('+', '')})`,
+    `Fetched again below 5%:   ${verdict(again < 0.05)} (${pct(again).replace('+', '')})`,
+    ...(rows.length < tasks.length ? [`Only ${rows.length} of ${tasks.length} tasks are complete.`] : []),
+    'With 10 tasks, only large differences are reliable: p below 0.05 needs 9 of 10 tasks in one direction.',
+  ];
+}
+
+function plan() {
+  // Alternating order, so that neither mode always comes second.
+  tasks.forEach((t, i) => (i % 2 ? [...MODES].reverse() : MODES).forEach((m) => {
+    const done = results().some((r) => r.id === t.id && r.mode === m);
+    say(`${done ? 'done' : '    '}  node bench/ab.js start ${t.id} ${m}`);
+  }));
+}
+
+function verify(id) {
+  let bad = 0;
+  for (const task of id ? [find(id)] : tasks) {
+    const dir = path.join(ROOT, 'verify');
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.cpSync(cache(task.repo), dir, { recursive: true });
+    const before = run(task.check, dir, true);
+    inject(task, dir);
+    const after = run(task.check, dir, true);
+    const ok = before === 0 && after !== 0;
+    if (!ok) bad++;
+    say(`${ok ? 'ok    ' : 'DEFECT'} ${task.id}: exit code ${before} without the fault, ${after} with it`);
+  }
+  return bad ? 1 : 0;
+}
+
+function main([command, ...args]) {
+  if (command === 'plan') return plan();
+  if (command === 'start' && args.length === 2) return start(...args);
+  if (command === 'finish' && args.length === 1) return finish(Number(args[0].replace(',', '.')));
+  if (command === 'report') return say(reportLines(results()).join('\n'));
+  if (command === 'verify') return verify(args[0]);
+  throw new Error(USAGE);
+}
+if (require.main === module) {
+  try { process.exitCode = main(process.argv.slice(2)) || 0; } catch (e) { process.stderr.write(`${e.message}\n`); process.exitCode = 1; }
+}
+module.exports = { reportLines, signTest };

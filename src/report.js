@@ -45,10 +45,9 @@ function gainLines(ctx) {
   ];
 }
 // How often the agent had to fetch output again after ktk shortened it. This costs an extra model turn.
-function recoveryLines(ctx) {
-  const stats = readStats(ctx).filter((r) => typeof r.t === 'number');
+function countRecovery(stats) {
   const count = { runs: 0, cut: 0, show: 0, raw: 0, rerun: 0 };
-  const last = new Map(); // key -> last shortened run
+  const last = new Map(); // key -> time of the last shortened run
   for (const r of stats) {
     if (r.cmd === 'show') { count.show++; continue; }
     if (r.cmd === 'raw') { if (last.size > 0) count.raw++; continue; }
@@ -57,13 +56,17 @@ function recoveryLines(ctx) {
     if (before !== undefined && r.t - before <= 120000) count.rerun++;
     if (r.cut) { count.cut++; last.set(r.key, r.t); } else last.delete(r.key);
   }
-  if (count.runs === 0) return ['no data yet'];
-  const recovered = count.show + count.raw + count.rerun;
+  return { ...count, total: count.show + count.raw + count.rerun };
+}
+
+function recoveryLines(ctx) {
+  const c = countRecovery(readStats(ctx));
+  if (c.runs === 0) return ['no data yet'];
   return [
-    `tool commands          ${count.runs}`,
-    `shortened outputs      ${count.cut}`,
-    `fetched again          ${recovered} (ktk show ${count.show}, ktk raw ${count.raw}, same command within 2 minutes ${count.rerun})`,
-    `recovery rate          ${Math.round((recovered / count.runs) * 1000) / 10}% of all tool commands`,
+    `tool commands          ${c.runs}`,
+    `shortened outputs      ${c.cut}`,
+    `fetched again          ${c.total} (ktk show ${c.show}, ktk raw ${c.raw}, same command within 2 minutes ${c.rerun})`,
+    `recovery rate          ${Math.round((c.total / c.runs) * 1000) / 10}% of all tool commands`,
   ];
 }
-module.exports = { doctorLines, gainLines, recoveryLines };
+module.exports = { doctorLines, gainLines, countRecovery, recoveryLines };
