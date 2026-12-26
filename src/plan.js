@@ -1,5 +1,5 @@
 'use strict';
-const { gitSubIndex, isWatch } = require('./rewrite');
+const { gitSubIndex, npmScope, isWatch } = require('./rewrite');
 
 const MVN_LIVE = /^(spring-boot:run|quarkus:dev|exec:.*)$/;
 const GRADLE_LIVE = /^(.*:)?(bootRun|run)$|^--continuous$|^-t$/;
@@ -15,64 +15,87 @@ function isLiveScript(script, text) {
     || (/\bvitest\b/.test(text) && !/\bvitest run\b|--run\b/.test(text));
 }
 
+// Prints file names such as "tiếng Việt.txt" readable instead of as octal codes.
+const READABLE_NAMES = ['-c', 'core.quotepath=false'];
+
 function planGit(args, tools) {
-  const exe = tools.path('git');
+  const plan = planGitCommand(args);
+  return { exe: tools.path('git'), ...plan, args: [...READABLE_NAMES, ...plan.args] };
+}
+
+function planGitCommand(args) {
   const at = gitSubIndex(args);
   const head = args.slice(0, at + 1);
   const rest = args.slice(at + 1);
-  if (args[at] === 'status' && rest.length === 0) return { exe, args: [...head, '--porcelain=v1', '--branch'], filter: 'gitStatus' };
+  if (args[at] === 'status' && rest.length === 0) return { args: [...head, '--porcelain=v1', '--branch'], filter: 'gitStatus' };
   if (args[at] === 'log') {
     const extra = [];
     if (!rest.some((a) => LOG_HAS_FORMAT.test(a))) extra.push('--pretty=format:%h %ad %an: %s', '--date=short');
     if (!rest.some((a) => LOG_HAS_LIMIT.test(a))) extra.push('--max-count=20');
-    return { exe, args: [...head, ...extra, ...rest], filter: rest.some((a) => /^(-p|--patch)$/.test(a)) ? 'gitDiff' : 'gitLog' };
+    return { args: [...head, ...extra, ...rest], filter: rest.some((a) => /^(-p|--patch)$/.test(a)) ? 'gitDiff' : 'gitLog' };
   }
-  if (args[at] === 'diff' || args[at] === 'show') return { exe, args, filter: 'gitDiff' };
-  return { exe, args, filter: 'generic' };
+  if (args[at] === 'show' && rest.some((a) => /^[^-].*:./.test(a))) return { args, filter: 'content' };
+  if (args[at] === 'diff' || args[at] === 'show') return { args, filter: 'gitDiff' };
+  return { args, filter: 'generic' };
 }
 
-function planNpm(args, tools) {
+function planNpm(all, tools) {
   const exe = tools.path('npm');
+  const { at, prefix } = npmScope(all);
+  const args = all.slice(at);
   const script = args[0] === 'run' ? args[1] || '' : (args[0] === 'test' || args[0] === 'start' ? args[0] : '');
-  if (!script) return { exe, args, filter: args[0] === 'ls' ? 'generic' : 'npm' };
-  const text = `${tools.npmScript(script)} ${args.slice(1).join(' ')}`;
+  if (!script) return { exe, args: all, filter: args[0] === 'ls' ? 'generic' : 'npm' };
+  const text = `${tools.npmScript(script, prefix)} ${args.slice(1).join(' ')}`;
   const live = isLiveScript(script, text);
   let filter = 'npm';
   if (/test/.test(script)) filter = 'jsTest';
   else if (/build/.test(script)) filter = 'ngBuild';
   else if (/lint/.test(script)) filter = 'lint';
-  return { exe, args, filter, live };
+  return { exe, args: all, filter, live };
+}
+
+// Uses the installed tool. Without one, npx behaves as if ktk was not involved.
+function nodeTool(name, args, tools) {
+  const exe = tools.nodeBin(name);
+  return exe ? { exe, args } : { exe: tools.path('npx'), args: [name, ...args] };
+}
+
+// Skips the same folders as rg, unless the search names one of them.
+function grepExcludes(args) {
+  if (args.some((a) => /(^|[\\/])(\.git|node_modules)([\\/]|$)/.test(a))) return [];
+  return ['--exclude-dir=.git', '--exclude-dir=node_modules'];
 }
 
 function plan(name, args, tools) {
   const noglob = { MSYS: 'noglob' };
+  const utf8 = { PYTHONIOENCODING: 'utf-8' };
   switch (name) {
     case 'git': return planGit(args, tools);
     case 'mvn': return {
       exe: tools.maven(),
       args: ['-B', '-Dstyle.color=never', ...(tools.mavenSettings ? ['-s', tools.mavenSettings] : []), ...args],
-      filter: 'maven', env: tools.javaEnv('maven'),
+      filter: 'maven', env: tools.buildEnv('maven'),
       live: args.some((a) => MVN_LIVE.test(a)),
     };
     case 'gradle': return {
-      exe: tools.gradle(), args: ['--console=plain', ...args], filter: 'gradle', env: tools.javaEnv('gradle'),
+      exe: tools.gradle(), args: ['--console=plain', ...args], filter: 'gradle', env: tools.buildEnv('gradle'),
       live: args.some((a) => GRADLE_LIVE.test(a)),
     };
     case 'npm': return planNpm(args, tools);
     case 'ng': return {
-      exe: tools.nodeBin('ng'), args, filter: args[0] === 'test' ? 'jsTest' : args[0] === 'lint' ? 'lint' : 'ngBuild',
+      ...nodeTool('ng', args, tools), filter: args[0] === 'test' ? 'jsTest' : args[0] === 'lint' ? 'lint' : 'ngBuild',
       live: args[0] === 'serve' || isWatch(args) || (args[0] === 'test' && !args.some((a) => NO_WATCH.test(a))),
     };
-    case 'jest': return { exe: tools.nodeBin('jest'), args, filter: 'jsTest', live: isWatch(args) };
-    case 'vitest': return { exe: tools.nodeBin('vitest'), args, filter: 'jsTest', live: isWatch(args) || !(args[0] === 'run' || args.includes('--run')) };
-    case 'tsc': case 'eslint': case 'prettier': return { exe: tools.nodeBin(name), args, filter: 'lint', live: name === 'tsc' && isWatch(args) };
-    case 'pytest': return { exe: tools.python(), args: ['-m', 'pytest', ...args], filter: 'pytest' };
-    case 'mypy': return { exe: tools.python(), args: ['-m', 'mypy', ...args], filter: 'lint' };
-    case 'pip': return { exe: tools.python(), args: ['-m', 'pip', ...args], filter: 'pip' };
+    case 'jest': return { ...nodeTool('jest', args, tools), filter: 'jsTest', live: isWatch(args) };
+    case 'vitest': return { ...nodeTool('vitest', args, tools), filter: 'jsTest', live: isWatch(args) || !(args[0] === 'run' || args.includes('--run')) };
+    case 'tsc': case 'eslint': case 'prettier': return { ...nodeTool(name, args, tools), filter: 'lint', live: name === 'tsc' && isWatch(args) };
+    case 'pytest': return { exe: tools.python(), args: ['-m', 'pytest', ...args], filter: 'pytest', env: utf8 };
+    case 'mypy': return { exe: tools.python(), args: ['-m', 'mypy', ...args], filter: 'lint', env: utf8 };
+    case 'pip': return { exe: tools.python(), args: ['-m', 'pip', ...args], filter: 'pip', env: utf8 };
     case 'ruff': return { exe: tools.path('ruff'), args, filter: 'lint', live: isWatch(args) };
     case 'ls': return { exe: tools.unix('ls'), args, filter: 'ls' };
     case 'find': return { exe: tools.unix('find'), args, filter: 'find', env: noglob };
-    case 'grep': return { exe: tools.unix('grep'), args, filter: 'search', env: noglob };
+    case 'grep': return { exe: tools.unix('grep'), args: [...grepExcludes(args), ...args], filter: 'search', env: noglob };
     case 'rg': return { exe: tools.path('rg'), args: ['--line-number', '--no-heading', '--color=never', ...args], filter: 'search' };
     default: throw new Error(`unsupported command "${name}"; use "ktk raw ${name} ..."`);
   }

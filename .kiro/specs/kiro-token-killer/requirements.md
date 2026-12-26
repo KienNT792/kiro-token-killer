@@ -55,6 +55,8 @@ Kiro CLI, Claude Code, Git Bash syntax, macOS, Linux, pnpm, yarn, docker, kubect
 3. WHEN an eligible command ends with `2>&1`, THE Rewriter SHALL remove `2>&1` from that command.
 4. WHEN a command starts with `mvnw`, `gradlew`, `pip3`, `type`, `npx <tool>` or `python -m <module>` as listed in the design, THE Rewriter SHALL use the matching Tool name.
 5. THE Rewriter SHALL produce exactly the result listed in the `rewrite` section of the Vectors for every listed input.
+6. WHEN a command of a report tool (`mvn`, `gradle`, `npm`, `ng`, `jest`, `vitest`, `tsc`, `eslint`, `prettier`, `pytest`, `mypy`, `ruff`, `pip`) ends with `2>nul`, `| head`, `| tail` or `| more`, THE Rewriter SHALL remove that ending. For other tools it SHALL only remove `2>&1` and `2>nul`.
+7. IF a command asks for JSON output, THEN THE Rewriter SHALL leave it unchanged.
 
 ### Requirement 2: Leave unsafe commands unchanged
 
@@ -62,7 +64,7 @@ Kiro CLI, Claude Code, Git Bash syntax, macOS, Linux, pnpm, yarn, docker, kubect
 
 #### Acceptance Criteria
 
-1. IF a command line contains `^`, `\"` or a line break anywhere, or contains a pipe, a parenthesis, `<` or `>` outside double quotes other than a final `2>&1`, THEN THE Rewriter SHALL return no rewrite.
+1. IF a command line contains `^`, `\"` or a line break anywhere, or contains a pipe, a parenthesis, `<` or `>` outside double quotes other than the endings in criterion 1.6, THEN THE Rewriter SHALL return no rewrite.
 2. IF a command changes a repository or publishes something (`git push`, `git commit`, `git checkout`, `mvn deploy`, `gradle publish`), THEN THE Rewriter SHALL leave it unchanged.
 3. IF a command starts a server or a watch mode, THEN THE Rewriter SHALL leave it unchanged.
 4. IF a command uses the Windows form of `find` or `tree`, such as `find "text" file` or `tree /f`, THEN THE Rewriter SHALL leave it unchanged.
@@ -119,6 +121,11 @@ Kiro CLI, Claude Code, Git Bash syntax, macOS, Linux, pnpm, yarn, docker, kubect
 3. WHEN Maven prints a compile error twice, THE Filter SHALL keep it once.
 4. WHEN a Maven goal outside the lifecycle list runs, THE Filter SHALL only apply the general size limits.
 5. THE Filter SHALL produce exactly the result listed in the `filters` section of the Vectors for every listed input.
+6. WHEN Spring Boot prints `APPLICATION FAILED TO START`, THE Filter SHALL keep its description and action.
+7. THE Filter SHALL remove stack frames of the JDK, Spring, JUnit, Hibernate, Mockito, AssertJ, Tomcat, Maven and Gradle.
+8. THE Filter for Gradle SHALL keep the output of build scripts and plugins, such as `println`, lint and Checkstyle messages.
+9. WHEN Gradle prints a failed test without its assertion message, THE Filter SHALL tell the agent to add `-i`.
+10. THE Runner SHALL make Maven, Gradle and Python print UTF-8, so that Vietnamese text stays readable on every JDK version.
 
 ### Requirement 7: Maven and JDK selection
 
@@ -143,6 +150,8 @@ Kiro CLI, Claude Code, Git Bash syntax, macOS, Linux, pnpm, yarn, docker, kubect
 2. WHEN `pytest`, `mypy` or `pip` runs, THE Runner SHALL start it as a module of the project virtual environment if one exists, otherwise of the Python on PATH.
 3. IF an npm script would start a server or a watch mode, THEN THE Runner SHALL use Live mode.
 4. THE Runner SHALL use the executable, arguments, Filter and mode listed in the `plan` section of the Vectors for every listed input.
+5. IF a Node.js tool is not installed in the project or on PATH, THEN THE Runner SHALL run it through `npx`.
+6. THE Filter for `pytest` SHALL remove traceback entries of pytest itself.
 
 ### Requirement 9: Git and file tools
 
@@ -157,6 +166,10 @@ Kiro CLI, Claude Code, Git Bash syntax, macOS, Linux, pnpm, yarn, docker, kubect
 5. WHEN a search finds more than 10 matches in one file, THE Filter SHALL keep the first 10 and print the number of remaining matches.
 6. WHEN `tree` or `find` skips build or dependency folders, THE output SHALL state that paths were hidden.
 7. WHEN `cat` reads a file with more than 400 lines, THE output SHALL be shortened and state the total number of lines.
+8. THE Runner SHALL print Git file names with non-ASCII characters readable.
+9. WHEN `git status` finds conflicts or a detached HEAD, THE output SHALL point to `ktk raw git status`.
+10. WHEN `cat` reads a UTF-16 file with a byte order mark, THE output SHALL be the decoded text.
+11. WHEN `grep` runs without naming `.git` or `node_modules`, THE Runner SHALL exclude these folders.
 
 ### Requirement 10: Configuration
 

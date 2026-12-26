@@ -94,10 +94,10 @@ Maven is taken from `maven.home`, then the newest IntelliJ IDEA, then `MAVEN_HOM
 
 | Tool | Rewritten automatically |
 |---|---|
-| `git` | `status`, `diff`, `log`, `show`, `fetch`, `branch` (list only) |
+| `git` | `status`, `diff`, `log`, `show`, `fetch`, `blame`, `ls-files`, `branch` (list only) |
 | `mvn` | compile, test, package, verify, install, `dependency:tree`, `dependency:list` |
 | `gradle` | build, test, check, classes, assemble, compile, lint, dependencies |
-| `npm` | `test`, `ci`, `install`, `ls`, `run build*`, `run test*`, `run lint*` |
+| `npm` | also with `--prefix <folder>`: `test`, `ci`, `install`, `ls`, `run build*`, `run test*`, `run lint*` |
 | `ng` | `build`, `lint`, `test --watch=false` |
 | `jest` | all except watch mode |
 | `vitest` | `run` |
@@ -112,10 +112,17 @@ Maven is taken from `maven.home`, then the newest IntelliJ IDEA, then `MAVEN_HOM
 | `tree` | `tree [folder]`, `tree -L <n> [folder]` |
 | `cat` | one file, also as `type <file>` |
 | `find` | Unix syntax without `-exec` or `-delete` |
-| `grep` | recursive search |
+| `grep` | recursive search, without `.git` and `node_modules` |
 | `rg` | all |
 
-Commands with a pipe, a redirect or `^` are not rewritten.
+For build, test and lint tools, the endings `2>&1`, `2>nul`, `| head`, `| tail` and `| more` are dropped, because `ktk` already shortens the output. Commands with any other pipe or redirect, with `^`, or with JSON output are not rewritten.
+
+Good to know:
+
+- Maven, Gradle and Python print UTF-8 through `ktk`, so Vietnamese text stays readable, also on JDK 8.
+- Gradle hides assertion messages of failed tests by default. `ktk` then suggests `-i` and shortens that output, too.
+- For Spring Boot start failures, the description and action are kept and framework stack frames are removed.
+- Git file names such as `tiếng Việt.txt` are printed as text instead of octal codes.
 
 ## Troubleshooting
 

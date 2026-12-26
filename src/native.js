@@ -30,12 +30,21 @@ function tree(cwd, args) {
   return { rawBytes: Buffer.byteLength(out.join('\n')), text };
 }
 
+// Windows tools often save UTF-16. Returns null for binary data.
+function decode(data) {
+  if (data[0] === 0xff && data[1] === 0xfe) return data.subarray(2).toString('utf16le');
+  if (data[0] === 0xfe && data[1] === 0xff) return Buffer.from(data.subarray(2, 2 + 2 * Math.floor((data.length - 2) / 2))).swap16().toString('utf16le');
+  if (data.subarray(0, 8000).includes(0)) return null;
+  return data.toString('utf8').replace(/^\uFEFF/, '');
+}
+
 function cat(cwd, args) {
   if (args.length !== 1) throw new Error('usage: ktk cat <file>');
   let data;
   try { data = fs.readFileSync(path.resolve(cwd, args[0])); } catch (e) { throw new Error(`cannot read ${args[0]}: ${e.code}`); }
-  if (data.subarray(0, 8000).includes(0)) return { rawBytes: data.length, text: `[binary file, ${data.length} bytes]` };
-  const lines = toLines(data.toString('utf8'));
+  const text = decode(data);
+  if (text === null) return { rawBytes: data.length, text: `[binary file, ${data.length} bytes]` };
+  const lines = toLines(text);
   if (lines[lines.length - 1] === '') lines.pop();
   const res = finish(lines, 400, 500, true);
   if (res.truncated) res.text += `\n[ktk: shortened; the file has ${lines.length} lines, read it directly for the rest]`;

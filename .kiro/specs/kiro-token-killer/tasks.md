@@ -19,7 +19,7 @@ Rules for every task:
     - **Files:** `package.json`, `bin/ktk.js`, `test/vectors.json`
     - Copy `package.json` and `bin/ktk.js` exactly from the design
     - Create the folder `test`, then run `copy .kiro\specs\kiro-token-killer\vectors.json test\vectors.json`. Do not retype the file
-    - **Done when:** `node -e "const v=require('./test/vectors.json');if(v.rewrite.length!==90||v.filters.length!==28)process.exit(1)"`
+    - **Done when:** `node -e "const v=require('./test/vectors.json');if(v.rewrite.length!==125||v.filters.length!==45)process.exit(1)"`
     - _Requirements: 1.5, 6.5, 8.4_
 
 - [x] 2. Build the independent modules
@@ -34,11 +34,11 @@ Rules for every task:
     - _Requirements: 5.4, 9.4_
   - [x] 2.2 Implement `src/rewrite.js`
     - **Files:** `src/rewrite.js`, `test/rewrite.test.js`
-    - Copy the code exactly and export `rewrite`, `gitSubIndex`, `isWatch`
+    - Copy the file exactly
     - Test every item of the Vectors section `rewrite`
     - Test that `rewrite(undefined)` returns `null`
     - **Done when:** `node --test test/rewrite.test.js`
-    - _Requirements: 1.1, 1.2, 1.3, 1.4, 1.5, 2.1, 2.2, 2.3, 2.4, 2.5_
+    - _Requirements: 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 2.1, 2.2, 2.3, 2.4, 2.5_
   - [x] 2.3 Implement `src/spawn.js`
     - **Files:** `src/spawn.js`, `test/spawn.test.js`
     - Copy the code exactly and export `cmdLine`, `launch`, `Collector`
@@ -88,10 +88,10 @@ Rules for every task:
 - [x] 3. Build the modules that use the first group
   - [x] 3.1 Implement `src/filters.js`
     - **Files:** `src/filters.js`, `test/filters.test.js`
-    - Copy the marked code exactly, then write the functions from the steps table
+    - Copy the file exactly
     - Test every item of the Vectors section `filters`
     - **Done when:** `node --test test/filters.test.js`
-    - _Requirements: 6.1, 6.2, 6.3, 6.4, 6.5, 9.1, 9.3, 9.4, 9.5, 9.6_
+    - _Requirements: 6.1, 6.2, 6.3, 6.4, 6.5, 6.6, 6.7, 6.8, 6.9, 8.6, 9.1, 9.3, 9.4, 9.5, 9.6, 9.9_
   - [x] 3.2 Implement `src/java.js`
     - **Files:** `src/java.js`, `test/java.test.js`
     - Copy the constants and `majorVersion` exactly, then follow the function table
@@ -100,9 +100,10 @@ Rules for every task:
     - Test `findJdks`: `.jdks\temurin-17.0.2` and `.jdks\temurin-17.0.10` in the home folder give `17.0.10`
     - Test `requiredJava`: a module with `pom.xml` `<project/>` below a parent with `<java.version>17</java.version>` gives 17
     - Test `javaEnv` with that parent project and the JDKs above: `maven` without `JAVA_HOME` gives the 17.0.10 folder. `maven` with `JAVA_HOME` set to the 17.0.2 folder gives `{}`. `gradle` with `JAVA_HOME` set to `x` gives `{}`. `gradle` with `JAVA_HOME` set to `x` and `cfg.java` 17 gives the 17.0.10 folder
+    - Test `buildEnv` with `MAVEN_OPTS` `-Xmx1g`: for `maven`, `MAVEN_OPTS` contains `-Dsun.stdout.encoding=UTF-8` and ends with ` -Xmx1g`
     - Test `findMaven`: with `JetBrains\IntelliJ IDEA 2024.3` and `JetBrains\IntelliJ IDEA 2025.1` below `ProgramFiles`, both with `plugins\maven\lib\maven3\bin\mvn.cmd`, the result is the 2025.1 file with source `IntelliJ`. A `maven.home` without `bin\mvn.cmd` throws
     - **Done when:** `node --test test/java.test.js`
-    - _Requirements: 7.1, 7.3, 7.4, 7.5, 7.6, 10.4_
+    - _Requirements: 6.10, 7.1, 7.3, 7.4, 7.5, 7.6, 10.4_
   - [x] 3.3 Implement `src/hook.js`
     - **Files:** `src/hook.js`, `test/hook.test.js`
     - Copy the code exactly and export `handleHook`
@@ -112,11 +113,12 @@ Rules for every task:
     - _Requirements: 3.1, 3.2, 3.3, 3.4, 3.5, 10.5_
   - [x] 3.4 Implement `src/plan.js`
     - **Files:** `src/plan.js`, `test/plan.test.js`
-    - Follow the tool table, the Git table and the npm rules
+    - Copy the file exactly
     - Test every item of the Vectors section `plan` with `stubTools(item.scripts)`
+    - Test `plan('tsc', ['--noEmit'], tools)` with `nodeBin` returning `null`: `exe` is the path for `npx` and args are `tsc`, `--noEmit`
     - Test that `plan('foo', [], stubTools())` throws an error that contains `unsupported command`
     - **Done when:** `node --test test/plan.test.js`
-    - _Requirements: 7.2, 8.1, 8.3, 8.4, 9.1, 9.2_
+    - _Requirements: 6.10, 7.2, 8.1, 8.3, 8.4, 8.5, 9.1, 9.2, 9.8, 9.11_
 
 - [x] 4. Checkpoint: all tests pass
   - Run `npm test`. If a test fails, fix the source file and run it again. Do not continue with failing tests
@@ -124,14 +126,15 @@ Rules for every task:
 - [x] 5. Build the last supporting modules
   - [x] 5.1 Implement `src/native.js`
     - **Files:** `src/native.js`, `test/native.test.js`
-    - Follow the numbered steps for `tree` and `cat`
+    - Copy the file exactly
     - Use a temp folder with `src\a.js` (text `a\n\n\nb\n`), `node_modules\x\y.js` and `z.bin` (text `a\0b`)
     - Test `tree(dir, []).text`: `.\n  src/\n    a.js\n  z.bin\n[ktk: hidden folders: node_modules]`, where `\n` is a line break
     - Test `tree(dir, ['-L', '1', 'src']).text`: `src\n  a.js`. A missing folder throws
     - Test `cat(dir, ['src/a.js']).text`: `a\n\n\nb`. `z.bin` gives `[binary file, 3 bytes]`. A missing file throws an error that contains `ENOENT`
+    - Test `cat` with the text `đơn hàng` saved as UTF-16 LE, UTF-16 BE and UTF-8, each with a byte order mark: the output is `đơn hàng`
     - Test `cat` with a file of 450 lines: the last output line contains `the file has 450 lines`
     - **Done when:** `node --test test/native.test.js`
-    - _Requirements: 9.6, 9.7_
+    - _Requirements: 9.6, 9.7, 9.10_
   - [x] 5.2 Implement `src/tools.js`
     - **Files:** `src/tools.js`, `test/tools.test.js`
     - Follow the member table
@@ -139,7 +142,7 @@ Rules for every task:
     - Test `nodeBin('ng')`: with `cwd` `<root>\a\b` and `<root>\node_modules\.bin\ng.cmd`, that file is found
     - Test `gradle()`: `gradlew.bat` in `cwd` wins over `gradle.bat` on PATH
     - Test `path('nope')`: throws `nope not found; run "ktk doctor"`
-    - Test `npmScript('build')`: returns the script text, and `''` without `package.json`
+    - Test `npmScript('build')`: returns the script text, and `''` without `package.json`. `npmScript('build', 'web')` reads `web\package.json`. `nodeBin` returns `null` for a missing tool
     - **Done when:** `node --test test/tools.test.js`
     - _Requirements: 4.4, 4.5, 7.2, 8.2_
   - [x] 5.3 Implement `src/report.js`
@@ -182,8 +185,8 @@ Rules for every task:
   - [x] 6.3 Write the property tests
     - **Files:** `test/properties.test.js`
     - Use the generator from the Testing Strategy. Write one `test(...)` per property
-    - Property 1 and 2: 5000 command lines. Each is 1 to 8 words joined with a space, picked from `mvn`, `test`, `git`, `status`, `cd`, `api`, `&&`, `&`, `||`, `|`, `"a b"`, `2>&1`, `>`, `x.log`, `dir`, `npm`, `%A%`, `^`, `"`, `tree`, `/f`
-    - Property 2 check: remove every `||` and every `2>&1` from the result, then it must not match `/[|<>^]/`
+    - Property 1 and 2: 5000 command lines. Each is 1 to 8 words joined with a space, picked from `mvn`, `test`, `git`, `status`, `cd`, `api`, `&&`, `&`, `||`, `|`, `"a b"`, `2>&1`, `2>nul`, `| tail -5`, `| more`, `>`, `x.log`, `dir`, `npm`, `%A%`, `^`, `"`, `tree`, `/f`
+    - Property 2 check: remove every `||`, `2>&1`, `2>nul`, `| tail -5` and `| more` from the result, then it must not match `/[|<>^]/`
     - Property 3: 500 lists of 0 to 59 lines, picked from `''`, `'a'`, `'  b  '`, and 30 times `z`
     - Property 4: for each key of `FILTERS`, 200 outputs of 0 to 29 lines, picked from `[ERROR] x`, `[INFO] BUILD FAILURE`, `junk`, `''`, `> Task :a`, `\tat org.junit.X`. Always add a last line `z`. Call `compose(raw, 1, key, ['test'], () => 'f')`
     - Property 5: 500 inputs of 1 to 10 pieces joined without separator, picked from `{`, `}`, `"tool_input"`, `:`, `"command"`, `"git status"`, `null`, `[`, `]`, `,`, `1`

@@ -63,7 +63,7 @@ Create no other source files. Load project modules with relative paths, for exam
 ```json
 {
   "name": "kiro-token-killer",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Shortens command output before Kiro reads it",
   "private": true,
   "license": "UNLICENSED",
@@ -125,52 +125,89 @@ function finish(input, maxLines, maxWidth = 300, verbatim = false) {
 
 ### src/filters.js
 
-Exports: `FILTERS`, `NOISE_DIRS`. Imports `toLines` and `finish` from `./text`.
-
-Every Filter has the signature `(raw: string, args: string[]) => { text: string, truncated: boolean }`. Filters are pure functions.
-
-**Copy exactly:**
+Every Filter has the signature `(raw: string, args: string[]) => { text: string, truncated: boolean }`. Filters are pure functions. **Copy exactly** as the complete file:
 
 ```js
-const FRAMEWORK = /^\s*at (org\.junit|org\.apache\.maven|org\.gradle|java\.base\/|java\.lang\.reflect|jdk\.internal|sun\.reflect|org\.springframework\.(test|cglib|aop)|org\.mockito\.internal)/;
+'use strict';
+const { toLines, finish } = require('./text');
+
+// Stack frames that never point to the user's code.
+const FRAMEWORK = /^\s*(at (app\/\/|java\.base\/)?(org\.(junit|apache\.(maven|tomcat|catalina|coyote)|gradle|springframework|hibernate|mockito|assertj)|java\.|javax\.|jakarta\.|jdk\.|sun\.|com\.sun\.|worker\.org\.gradle)|\.\.\. \d+ (more|common frames omitted))/;
 const NOISE_DIRS = ['node_modules', '.git', 'target', 'build', 'dist', '.gradle', '.angular', '__pycache__', '.venv'];
 const LIFECYCLE = /^(clean|validate|compile|test-compile|test|integration-test|package|verify|install|deploy)$/;
 
 const DROP = {
   npm: { max: 150, patterns: [
     /^\s*$/, /^> /, /^npm (warn|WARN) deprecated/, /looking for funding|`npm fund`/, /^npm (http|timing|sill|verb)/,
+    /^npm (error|ERR!)( \d+)?\s*$/, /^npm (error|ERR!) A complete log of this run/, /^To address .*, run:$|^  npm audit fix|^Run `npm audit` for details/,
   ] },
   ngBuild: { max: 120, patterns: [
-    /^\s*$/, /^[\u2801-\u28FF]/, /^\s*(Initial|Lazy) (chunk files|total)/, /\.(js|css)\s+\|/, /^\s*\|/,
+    /^\s*$/, /^[\u2801-\u28FF]/, /^\s*(Initial|Lazy) chunk files/, /\.(js|css)\s+\|/, /^\s*\|(?!\s*Initial total)/,
     /- Generating|Building\.\.\./, /^> /,
   ] },
   jsTest: { max: 150, patterns: [
-    /^\s*$/, /^> /, /^\s*[✓✔√]/, /^\s*PASS\s/, /(INFO|DEBUG) \[/, /^\s*at .*node_modules/,
+    /^\s*$/, /^> /, /^\s*[✓✔√]/, /Building\.\.\./, /^\s*(Initial|Lazy) chunk files/, /\|\s+[\d.]+ (bytes|[kM]B) \|/, /^\s+\| Initial total/, /^\s*PASS\s/, /(INFO|DEBUG) \[/, /^\s*at .*(node_modules|node:internal|\(<anonymous>\)$)/,
+    /^(?!\s*All files).*\|\s+100 \|\s+100 \|\s+100 \|\s+100 \|/, // fully covered files
   ] },
   lint: { max: 150, patterns: [/^\s*$/, /^> /] },
   pytest: { max: 150, patterns: [
     /^(platform |cachedir:|rootdir:|configfile:|plugins:|collecting |collected )/,
     /^[\w/\\.-]+\.py [.sx]+\s*(\[\s*\d+%\])?$/, / PASSED(\s|$)/,
+    /^\S+\.py\s+\d+\s+0(\s+\d+\s+0)?\s+100%$/, // fully covered files
   ] },
   pip: { max: 80, patterns: [
-    /^\s*$/, /Requirement already satisfied/, /^\s*(Downloading|Using cached|Collecting|Obtaining)/, /━/,
+    /^\s*$/, /Requirement already satisfied/, /^\s*(Downloading|Using cached|Collecting|Obtaining)/, /━/, /^\[notice\]/,
   ] },
   ls: { max: 120, patterns: [/^\s*$/, /^total /] },
   generic: { max: 200, patterns: [] },
 };
 
+const dropFilter = ({ max, patterns }) => (raw) =>
+  finish(toLines(raw).filter((l) => !patterns.some((p) => p.test(l))), max);
+
+function jsTest(raw) {
+  // Karma prints one progress line per test: keep only failures and the final count.
+  const lines = toLines(raw).filter((l) => {
+    const m = /Executed (\d+) of (\d+)/.exec(l);
+    return !m || m[1] === m[2] || l.includes('FAILED');
+  });
+  return dropFilter(DROP.jsTest)(lines.join('\n'));
+}
+
+const PYTEST_INTERNAL = /[\\/](_pytest|pluggy)[\\/]|^<frozen importlib|[\\/]importlib[\\/]__init__\.py|[\\/]lib[\\/]python[\d.]+[\\/]ast\.py|[\\/]Lib[\\/]ast\.py/;
+
+function pytest(raw) {
+  let internal = false; // inside a traceback entry of pytest itself
+  const lines = toLines(raw).filter((l) => {
+    if (/^\S.*:\d+: in |^ {2}File "/.test(l)) { internal = PYTEST_INTERNAL.test(l); return !internal; }
+    if (internal && /^ {4}/.test(l)) return false;
+    internal = false;
+    return true;
+  });
+  return dropFilter(DROP.pytest)(lines.join('\n'));
+}
+
+const pip = (raw, args) => (args.includes('list') || args.includes('show')
+  ? finish(toLines(raw), 300) : dropFilter(DROP.pip)(raw));
+
 function maven(raw, args) {
   if (args.some((a) => /dependency:(tree|list)$/.test(a))) return mavenTree(raw);
-  if (!args.some((a) => LIFECYCLE.test(a))) return finish(toLines(raw), 200);
+  if (args.some((a) => /^(-X|--debug)$/.test(a)) || !args.some((a) => LIFECYCLE.test(a))) return finish(toLines(raw), 200);
   const out = [];
   const warnings = new Set();
   let trace = -1; // -1: outside a failure block, otherwise remaining lines to keep
   let reactor = false;
   let compilationSeen = false;
   let skipRepeat = false;
+  let appFailure = 0; // remaining lines of the Spring Boot "APPLICATION FAILED TO START" report
   let detail = false; // lines after a compile error, such as "  symbol:   class Foo"
   for (const l of toLines(raw)) {
     if (/Download(ing|ed) from|^Progress \(/.test(l)) continue;
+    if (l === 'APPLICATION FAILED TO START') { out.push(l); appFailure = 12; continue; }
+    if (appFailure > 0) {
+      if (/^(\[|\d{4}-)/.test(l)) appFailure = 0;
+      else { if (/[^*\s]/.test(l)) { out.push(l); appFailure--; } continue; }
+    }
     if (/<<< (FAILURE|ERROR)!/.test(l)) { out.push(l); trace = 20; continue; }
     if (trace >= 0) {
       if (/^\[(INFO|WARNING|ERROR)\]/.test(l)) trace = -1; // fall through to the normal rules
@@ -188,7 +225,7 @@ function maven(raw, args) {
       if (/COMPILATION ERROR/.test(l)) compilationSeen = true;
       const line = l.replace(/\s*-> \[Help \d+\]\s*$/, '');
       if (/^\[ERROR\]\s*$/.test(line)) { if (line !== l.trimEnd()) skipRepeat = false; continue; }
-      if (/\[Help \d+\]|Re-run Maven|full stack trace|For more information about|After correcting the problems|^\[ERROR\]\s+mvn <args>/.test(line)) continue;
+      if (/\[Help \d+\]|Re-run Maven|full stack trace|For more information about|After correcting the problems|^\[ERROR\]\s+mvn <args>|See dump files/.test(line)) continue;
       if (skipRepeat) continue;
       out.push(line);
       detail = /\.(java|kt):\[?\(?\d/.test(line);
@@ -198,6 +235,8 @@ function maven(raw, args) {
     }
     skipRepeat = false;
     if (/^\[WARNING\]/.test(l)) {
+      if (/Tests run: .*Time elapsed|To suppress warnings about/.test(l)) continue;
+      if (/Tests run: /.test(l)) { out.push(l); continue; } // totals are warnings when tests were skipped
       if (l.trim() !== '[WARNING]' && !warnings.has(l) && warnings.size < 10) { warnings.add(l); out.push(l); }
       continue;
     }
@@ -206,7 +245,7 @@ function maven(raw, args) {
     if (/^\[INFO\] -+$/.test(l) || /^\[INFO\]\s*$/.test(l)) continue;
     if (reactor || /BUILD (SUCCESS|FAILURE)|Total time:|Tests run: \d+, Failures: \d+, Errors: \d+, Skipped: \d+\s*$|Building (jar|war):/.test(l)) out.push(l);
   }
-  return finish(out, 150);
+  return finish(out, 150, 500);
 }
 
 function mavenTree(raw) {
@@ -216,30 +255,73 @@ function mavenTree(raw) {
   return finish(out, 250);
 }
 
+const GRADLE_NOISE = [
+  /^> Task \S+( (UP-TO-DATE|NO-SOURCE|FROM-CACHE|SKIPPED))?$/, /^> (Configure project|Transform) /, / PASSED$/,
+  /^(Starting a Gradle Daemon|Daemon will be stopped|Calculating task graph|Reusing configuration cache|Configuration cache entry)/,
+  /^(Consider enabling configuration cache|Deprecated Gradle features|You can use '--warning-mode|For more on this, please refer)/,
+  /^(\[Incubating\]|Download(ing)? http|Wrote \w+ report|INSTRUMENTATION_)/, /^\* Get more help at/,
+  // Only printed with --info
+  /^(Caching disabled for|Build cache |Task ':|Starting process |Successfully started process|Finished generating|Generating HTML|Watched directory|file or directory '|Compiling with |Resolve mutations for|Initialized native|Virtual file system|Skipping task )/,
+  /^  (Build cache is disabled|No history is available|Task has failed previously|Output property |Input property |Caching has not been enabled)/,
+];
+
 function gradle(raw, args) {
   if (args.some((a) => /(^|:)dependencies$/.test(a))) return finish(toLines(raw), 250);
   const out = [];
-  let keep = 0; // lines still kept after a "... FAILED" line
+  const seen = new Set();
+  let frames = 0; // stack frames kept since the last other line
   let wrong = false; // inside the "* What went wrong:" block
+  let skipHints = false; // inside the "* Try:" block
+  let hiddenMessage = false;
+  let welcome = false; // release notes printed once per Gradle version
+  // With --info, everything before the first failure is noise.
+  const info = args.some((a) => /^(-i|--info|-d|--debug)$/.test(a)) && /^> Task .* FAILED|^FAILURE:/m.test(raw);
+  let started = !info;
   for (const l of toLines(raw)) {
+    if (!started && !/^(> Task .* FAILED|FAILURE:)/.test(l)) continue;
+    started = true;
+    if (/^Welcome to Gradle /.test(l)) welcome = true;
+    if (welcome) { if (/^For more details see /.test(l)) welcome = false; continue; }
+    if (!l.trim()) continue;
+    if (/^\* (Try|Exception is):/.test(l)) { skipHints = true; wrong = false; continue; }
+    if (skipHints) { if (!/^(\* What|BUILD |=+$|\d+: )/.test(l)) continue; skipHints = false; }
+    if (GRADLE_NOISE.some((p) => p.test(l)) || FRAMEWORK.test(l)) continue;
+    if (/^\s+at /.test(l)) { if (++frames <= 8) out.push(l); continue; }
+    frames = 0;
     if (/^\* What went wrong:/.test(l)) wrong = true;
-    if (/^\* (Try|Exception is):/.test(l)) { wrong = false; continue; }
-    if (wrong) { out.push(l); continue; }
-    if (/ FAILED$/.test(l)) { out.push(l); keep = 8; continue; }
-    if (keep > 0) {
-      if (!l.trim() || /^> Task/.test(l)) keep = 0;
-      else {
-        if (!FRAMEWORK.test(l)) { out.push(l); keep--; }
-        continue;
-      }
-    }
-    if (/^e: |error:|warning:|^\s+\^\s*$|^\s+(symbol|location):|BUILD (SUCCESSFUL|FAILED)|tests? completed|actionable tasks?|^FAILURE:/.test(l)) out.push(l);
+    // Newer Gradle versions repeat the compiler output inside this block.
+    if (wrong && seen.has(l.trim())) continue;
+    if (/^\s+[\w.$]+(Error|Exception) at \w+\.\w+:\d+$/.test(l)) hiddenMessage = true;
+    seen.add(l.trim());
+    out.push(l);
   }
-  return finish(out, 150);
+  const res = finish(out, 150, 500);
+  if (hiddenMessage) res.text += '\n[ktk: Gradle hides assertion messages; add -i to see them]';
+  return res;
 }
+
+function gitStatus(raw) {
+  const all = toLines(raw).filter(Boolean);
+  if (all.length === 1 && all[0].startsWith('## ') && all[0] !== '## HEAD (no branch)') return { text: `${all[0]}\nclean`, truncated: false };
+  const res = finish(all, 60);
+  if (all.some((l) => /^(UU|AA|DD|AU|UA|DU|UD) /.test(l) || l === '## HEAD (no branch)')) {
+    res.text += '\n[ktk: conflict, rebase or detached HEAD; run "ktk raw git status" for details]';
+  }
+  return res;
+}
+
+function gitLog(raw, args) {
+  const res = finish(toLines(raw), 200);
+  const count = res.text ? res.text.split('\n').length : 0;
+  if (args.includes('--max-count=20') && count >= 20) res.text += '\n[ktk: limited to 20 commits; add -n <count> for more]';
+  return res;
+}
+
+const LOCK_FILE = /(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|poetry\.lock|uv\.lock)"?$/;
 
 function gitDiff(raw) {
   const out = [];
+  let limit = Infinity; // no limit before the first file header
   let count = 0;
   let skipped = 0;
   let dropped = false;
@@ -248,15 +330,18 @@ function gitDiff(raw) {
     skipped = 0;
   };
   for (const l of toLines(raw)) {
-    if (l.startsWith('diff --git ')) { flush(); count = 0; out.push(l); continue; }
-    if (/^(index |similarity |dissimilarity )/.test(l)) continue;
+    if (/^diff --(git|cc|combined) /.test(l)) { flush(); count = 0; limit = LOCK_FILE.test(l) ? 10 : 150; out.push(l); continue; }
+    if (limit !== Infinity && /^(index |similarity |dissimilarity )/.test(l)) continue;
     count++;
-    if (count > 150) skipped++; else out.push(l);
+    if (count > limit) skipped++; else out.push(l);
   }
   flush();
   const res = finish(out, 500, 300, true);
   return { text: res.text, truncated: res.truncated || dropped };
 }
+
+// File content printed by "git show <revision>:<path>".
+const content = (raw) => finish(toLines(raw), 400, 500, true);
 
 function search(raw) {
   const perFile = new Map();
@@ -278,26 +363,37 @@ function search(raw) {
     truncated: res.truncated || extra.length > 0,
   };
 }
+
+const isNoise = (p) => p.split(/[\\/]/).some((part) => NOISE_DIRS.includes(part));
+
+function find(raw, args) {
+  const all = toLines(raw).filter(Boolean);
+  if (args.some(isNoise)) return finish(all, 150);
+  const kept = all.filter((l) => !isNoise(l));
+  const res = finish(kept, 150);
+  const hidden = all.length - kept.length;
+  if (hidden > 0) res.text = [res.text, `[ktk: ${hidden} paths hidden in build or dependency folders]`].filter(Boolean).join('\n');
+  return res;
+}
+
+const FILTERS = {
+  generic: dropFilter(DROP.generic), npm: dropFilter(DROP.npm), ngBuild: dropFilter(DROP.ngBuild),
+  lint: dropFilter(DROP.lint), ls: dropFilter(DROP.ls),
+  jsTest, pytest, pip, content, maven, gradle, gitStatus, gitLog, gitDiff, search, find,
+};
+module.exports = { FILTERS, NOISE_DIRS };
 ```
-
-Write these functions from the steps below:
-
-| Function | Steps |
-|---|---|
-| `dropFilter({ max, patterns })` | Returns a Filter: take `toLines(raw)`, remove each line that matches any pattern, return `finish(lines, max)` |
-| `jsTest(raw)` | 1. Take `toLines(raw)`. 2. For each line that matches `/Executed (\d+) of (\d+)/`: remove it when the two numbers differ and the line does not contain `FAILED`. 3. Join with `\n` and return `dropFilter(DROP.jsTest)(joined)` |
-| `gitStatus(raw)` | 1. Take `toLines(raw)` without empty lines. 2. If exactly one line is left and it starts with `## `, return `{ text: line + '\nclean', truncated: false }`. 3. Otherwise return `finish(lines, 60)` |
-| `gitLog(raw, args)` | 1. `res = finish(toLines(raw), 200)`. 2. If `args` includes `--max-count=20` and `res.text` has 20 or more lines, append `\n[ktk: limited to 20 commits; add -n <count> for more]` to `res.text`. 3. Return `res` |
-| `isNoise(p)` | True when any part of `p.split(/[\\/]/)` is in `NOISE_DIRS` |
-| `find(raw, args)` | 1. Take `toLines(raw)` without empty lines. 2. If any argument is noise, return `finish(lines, 150)`. 3. Keep lines that are not noise and call `finish(kept, 150)`. 4. If lines were removed, add a last line `[ktk: <count> paths hidden in build or dependency folders]`. If no path was kept, this line is the whole text. 5. `truncated` comes from `finish` only |
-
-`FILTERS` is an object with exactly these keys: `generic`, `npm`, `ngBuild`, `lint`, `pytest`, `pip`, `ls` (each `dropFilter(DROP.<key>)`), and `jsTest`, `maven`, `gradle`, `gitStatus`, `gitLog`, `gitDiff`, `search`, `find`.
 
 ### src/rewrite.js
 
-Exports: `rewrite`, `gitSubIndex`, `isWatch`. **Copy exactly:**
+**Copy exactly** as the complete file:
 
 ```js
+'use strict';
+// Harmless endings: ktk merges stderr itself and already shortens the output.
+const ENDING = /^(2>&1|2>nul|\|\s*(?:(?:head|tail)(?:\s+-(?:n\s*)?\d+)?|more))(?=\s*(?:&|\||$))/i;
+const ENDINGS = /(?:\s*(?:2>&1|2>nul|\|\s*(?:(?:head|tail)(?:\s+-(?:n\s*)?\d+)?|more)))+(\s*)$/i;
+
 // Splits a cmd.exe command line on &&, || and & outside double quotes.
 // Returns [segment, separator, segment, ...] or null when the line must not be touched.
 function split(command) {
@@ -309,10 +405,9 @@ function split(command) {
     const c = command[i];
     if (c === '"') { quoted = !quoted; cur += c; continue; }
     if (quoted) { cur += c; continue; }
-    if (c === '2' && /\s$/.test(cur) && command.startsWith('2>&1', i) && /^\s*(&|\|\||$)/.test(command.slice(i + 4))) {
-      cur += '2>&1';
-      i += 3;
-      continue;
+    if ((c === '2' && /\s$/.test(cur)) || (c === '|' && command[i + 1] !== '|')) {
+      const m = ENDING.exec(command.slice(i));
+      if (m) { cur += m[0]; i += m[0].length - 1; continue; }
     }
     const two = command.slice(i, i + 2);
     if (two === '&&' || two === '||') { parts.push(cur, two); cur = ''; i++; continue; }
@@ -328,8 +423,11 @@ function split(command) {
 const BATCH_TOOLS = ['mvn', 'gradle', 'npm', 'ng', 'jest', 'vitest', 'tsc', 'eslint', 'prettier'];
 const NPX_TOOLS = ['ng', 'jest', 'vitest', 'tsc', 'eslint', 'prettier'];
 const PY_MODULES = ['pytest', 'mypy', 'pip'];
+// The output of these tools is only a report, so "| tail" and similar can be dropped.
+const REPORT_TOOLS = [...BATCH_TOOLS, 'pytest', 'mypy', 'ruff', 'pip'];
 const some = (args, re) => args.some((a) => re.test(a));
 const isWatch = (args) => some(args, /^(--watch|--watch=true|--watchAll|-w)$/);
+const isJson = (args) => some(args, /^--?[\w-]*json|^json$|=json$/); // machine-readable output
 const slash = (args) => some(args, /^\//); // cmd.exe style switch such as /f
 
 // Skips the global options --no-pager and -C <path>. Returns the index of the git subcommand.
@@ -339,13 +437,25 @@ function gitSubIndex(args) {
   return i;
 }
 
+// Skips npm options before the command. Returns its index and the --prefix folder.
+function npmScope(args) {
+  let at = 0;
+  let prefix = '';
+  for (;;) {
+    if (args[at] === '--prefix') { prefix = args[at + 1] || ''; at += 2; }
+    else if (/^--prefix=/.test(args[at] || '')) { prefix = args[at].slice(9); at++; }
+    else if (/^(-s|--silent)$/.test(args[at] || '')) at++;
+    else return { at, prefix };
+  }
+}
+
 const ELIGIBLE = {
   git: (a) => {
     const at = gitSubIndex(a);
     const rest = a.slice(at + 1);
     if (some(rest, /^--output/)) return false;
     if (a[at] === 'branch') return rest.every((x) => /^(-a|-r|-v|-vv|--all|--list)$/.test(x));
-    return ['status', 'diff', 'log', 'show', 'fetch'].includes(a[at]);
+    return ['status', 'diff', 'log', 'show', 'fetch', 'ls-files', 'blame'].includes(a[at]);
   },
   mvn: (a) => {
     const goals = a.filter((x) => !x.startsWith('-'));
@@ -354,8 +464,11 @@ const ELIGIBLE = {
   },
   gradle: (a) => some(a, /^(.*:)?(build|test|check|classes|testClasses|dependencies|assemble\w*|compile\w*|lint\w*)$/)
     && !some(a, /^(.*:)?(publish\w*|bootRun|run)$|^--continuous$|^-t$/),
-  npm: (a) => !isWatch(a) && (['test', 'ci', 'install', 'ls'].includes(a[0])
-    || (a[0] === 'run' && /^(build|test|lint)/.test(a[1] || '') && !/watch|serve|dev/.test(a[1]))),
+  npm: (all) => {
+    const a = all.slice(npmScope(all).at);
+    return !isWatch(a) && (['test', 'ci', 'install', 'ls'].includes(a[0])
+      || (a[0] === 'run' && /^(build|test|lint)/.test(a[1] || '') && !/watch|serve|dev/.test(a[1])));
+  },
   ng: (a) => !isWatch(a) && (a[0] === 'build' || a[0] === 'lint'
     || (a[0] === 'test' && some(a, /^(--watch=false|--no-watch)$/))),
   jest: (a) => !isWatch(a),
@@ -378,21 +491,26 @@ const ELIGIBLE = {
 };
 
 function rewriteSegment(segment) {
-  const text = segment.replace(/\s+2>&1(\s*)$/, '$1');
+  const text = segment.replace(ENDINGS, '$1');
   const tokens = [...text.matchAll(/(?:"[^"]*"|[^\s"])+/g)]
     .map((m) => ({ value: m[0].replace(/"/g, ''), start: m.index, end: m.index + m[0].length }));
-  if (tokens.length === 0) return null;
-  const words = tokens.map((t) => t.value);
-  let used = 1; // number of leading tokens replaced by the tool name
-  let name = words[0].toLowerCase().replace(/\.(cmd|bat|exe)$/, '');
-  if (/^\.[\\/](mvnw|gradlew)$/.test(name)) name = name.slice(2);
+  const first = tokens.length > 1 && tokens[0].value.toLowerCase() === 'call' ? 1 : 0;
+  const words = tokens.slice(first).map((t) => t.value);
+  if (words.length === 0) return null;
+  let used = 1; // number of words replaced by the tool name
+  let name = words[0].toLowerCase().replace(/\.(cmd|bat|exe)$/, '').replace(/\//g, '\\');
+  if (/^\.\\(mvnw|gradlew)$/.test(name)) name = name.slice(2);
+  else if (/\\plugins\\maven\\lib\\maven3\\bin\\mvn$/.test(name)) name = 'mvn'; // Maven bundled with IntelliJ IDEA
+  else if (/^(\.\\)?\.?venv\\scripts\\(python|pytest|mypy|pip)$/.test(name)) name = name.slice(name.lastIndexOf('\\') + 1);
   if (name === 'npx' && NPX_TOOLS.includes(words[1])) { name = words[1]; used = 2; }
   else if (['python', 'python3', 'py'].includes(name) && words[1] === '-m' && PY_MODULES.includes(words[2])) { name = words[2]; used = 3; }
   name = { mvnw: 'mvn', gradlew: 'gradle', pip3: 'pip', type: 'cat' }[name] || name;
-  if (!Object.prototype.hasOwnProperty.call(ELIGIBLE, name)) return null;
+  const args = words.slice(used);
+  if (!Object.prototype.hasOwnProperty.call(ELIGIBLE, name) || !ELIGIBLE[name](args)) return null;
   if (BATCH_TOOLS.includes(name) && text.includes('%')) return null;
-  if (!ELIGIBLE[name](words.slice(used))) return null;
-  return `${text.slice(0, tokens[0].start)}ktk ${name}${text.slice(tokens[used - 1].end)}`;
+  if (REPORT_TOOLS.includes(name) ? isJson(args) : /\|/.test(segment.slice(text.length))) return null;
+  if (name === 'rg' && args.includes('--json')) return null;
+  return `${text.slice(0, tokens[0].start)}ktk ${name}${text.slice(tokens[first + used - 1].end)}`;
 }
 
 // Returns the rewritten command, or null when the command must run unchanged.
@@ -407,6 +525,7 @@ function rewrite(command) {
   }
   return changed ? parts.join('') : null;
 }
+module.exports = { rewrite, gitSubIndex, npmScope, isWatch };
 ```
 
 ### src/spawn.js
@@ -491,7 +610,7 @@ Exports: `debugLog`, `recordStats`, `saveLog`, `readStats`. No function in this 
 
 ### src/java.js
 
-Exports: `majorVersion`, `versionIn`, `requiredJava`, `jdkVersion`, `findJdks`, `javaEnv`, `findMaven`.
+Exports: `majorVersion`, `versionIn`, `requiredJava`, `jdkVersion`, `findJdks`, `javaEnv`, `buildEnv`, `findMaven`.
 
 **Copy exactly:**
 
@@ -520,11 +639,24 @@ function majorVersion(value) {
 | `javaEnv(ctx, cfg, tool)` | `tool` is `'maven'` or `'gradle'`. 1. `wanted` = `cfg.java` when set, otherwise `requiredJava(ctx.cwd)`. 2. No `wanted`: return `{}`. 3. `tool` is `'gradle'`, `JAVA_HOME` is set and `cfg.java` is not set: return `{}`. 4. `JAVA_HOME` is set and `jdkVersion(JAVA_HOME) === wanted`: return `{}`. 5. Return `{ JAVA_HOME: <folder> }` when `findJdks` has `wanted`, otherwise `{}` |
 | `findMaven(ctx, cfg)` | Returns `{ exe, source }` or `null`. In each Maven home the executable is `bin\mvn.cmd`. 1. `cfg.maven.home` is set: return it with source `config`. If the executable is missing, throw `Error('maven.home in config.json has no bin\\mvn.cmd: ' + home)`. 2. For each IntelliJ folder: Maven home is `<folder>\plugins\maven\lib\maven3`, source `IntelliJ`. 3. `MAVEN_HOME`, source `MAVEN_HOME`. 4. `which(ctx, 'mvn')`, source `PATH`. 5. `null` |
 
+`buildEnv`, **copy exactly:**
+
+```js
+// Older JDKs print with the Windows code page, which breaks Vietnamese text.
+// These options change only the console encoding, not how source files are read.
+const UTF8_CONSOLE = '-Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8 -Dsun.stdout.encoding=UTF-8 -Dsun.stderr.encoding=UTF-8';
+
+function buildEnv(ctx, cfg, tool) {
+  const key = tool === 'maven' ? 'MAVEN_OPTS' : 'GRADLE_OPTS';
+  return { ...javaEnv(ctx, cfg, tool), [key]: `${UTF8_CONSOLE} ${ctx.env[key] || ''}`.trim() };
+}
+```
+
 IntelliJ folders, in this order: folders from `subdirs(<ProgramFiles>\JetBrains)`, then from `subdirs(<LOCALAPPDATA>\Programs)`, both only when the folder name matches `/idea/i`. Then for each folder in `subdirs(<LOCALAPPDATA>\JetBrains\Toolbox\apps)` whose name matches `/idea/i`: all folders two levels below it. Skip a root when its environment variable is not set.
 
 ### src/tools.js
 
-Export: `createTools(ctx, cfg)`. It returns the object below. When an executable is missing, throw `Error('<name> not found; run "ktk doctor"')`.
+Export: `createTools(ctx, cfg)`. It returns the object below. When an executable is missing, every member except `nodeBin` throws `Error('<name> not found; run "ktk doctor"')`.
 
 | Member | Behavior |
 |---|---|
@@ -532,19 +664,20 @@ Export: `createTools(ctx, cfg)`. It returns the object below. When an executable
 | `unix(name)` | `unixTool(ctx, name)`. Name in the error: `<name> (Git for Windows)` |
 | `maven()` | `findMaven(ctx, cfg).exe`. Name in the error: `Maven` |
 | `mavenSettings` | `cfg.maven.settings`, or `null` when missing (a value, not a function) |
-| `javaEnv(tool)` | `javaEnv(ctx, cfg, tool)` from `java.js` |
-| `npmScript(name)` | The text of `scripts[name]` in `<cwd>\package.json`, or `''` |
-| `nodeBin(name)` | From `ctx.cwd` up to the drive root: `which(ctx, name, [<dir>\node_modules\.bin])`. First hit wins. Otherwise `which(ctx, name)` |
-| `python()` | `python` in the `Scripts` folder of the first match of `VIRTUAL_ENV`, `<cwd>\.venv`, `<cwd>\venv`. Otherwise `which` for `python`, then for `py` |
+| `buildEnv(tool)` | `buildEnv(ctx, cfg, tool)` from `java.js` |
+| `npmScript(name, prefix = '')` | The text of `scripts[name]` in `package.json` of the folder `path.resolve(cwd, prefix)`, or `''` |
+| `nodeBin(name)` | From `ctx.cwd` up to the drive root: `which(ctx, name, [<dir>\node_modules\.bin])`. First hit wins. Otherwise `which(ctx, name)`. Returns `null` when nothing is found, and does not throw |
+| `python()` | `python` in the `Scripts` folder of the first match of `<cwd>\.venv`, `<cwd>\venv`, `VIRTUAL_ENV`. Otherwise `which` for `python`, then for `py` |
 | `gradle()` | `<cwd>\gradlew.bat` when it is a file, otherwise `which(ctx, 'gradle')`. Name in the error: `gradle` |
 
 ### src/plan.js
 
-Export: `plan(name, args, tools)`. Imports `gitSubIndex` and `isWatch` from `./rewrite`. It starts no process and reads no file except through `tools`.
-
-**Copy exactly:**
+`plan(name, args, tools)` starts no process and reads no file except through `tools`. It returns `{ exe, args, filter, env?, live? }`. `filter` is a key of `FILTERS`. Missing `env` means `{}`. Missing `live` means `false`. **Copy exactly** as the complete file:
 
 ```js
+'use strict';
+const { gitSubIndex, npmScope, isWatch } = require('./rewrite');
+
 const MVN_LIVE = /^(spring-boot:run|quarkus:dev|exec:.*)$/;
 const GRADLE_LIVE = /^(.*:)?(bootRun|run)$|^--continuous$|^-t$/;
 const NO_WATCH = /^(--watch=false|--no-watch)$/;
@@ -558,73 +691,154 @@ function isLiveScript(script, text) {
     || (/\bng test\b/.test(text) && !/--watch=false|--no-watch/.test(text))
     || (/\bvitest\b/.test(text) && !/\bvitest run\b|--run\b/.test(text));
 }
+
+// Prints file names such as "tiếng Việt.txt" readable instead of as octal codes.
+const READABLE_NAMES = ['-c', 'core.quotepath=false'];
+
+function planGit(args, tools) {
+  const plan = planGitCommand(args);
+  return { exe: tools.path('git'), ...plan, args: [...READABLE_NAMES, ...plan.args] };
+}
+
+function planGitCommand(args) {
+  const at = gitSubIndex(args);
+  const head = args.slice(0, at + 1);
+  const rest = args.slice(at + 1);
+  if (args[at] === 'status' && rest.length === 0) return { args: [...head, '--porcelain=v1', '--branch'], filter: 'gitStatus' };
+  if (args[at] === 'log') {
+    const extra = [];
+    if (!rest.some((a) => LOG_HAS_FORMAT.test(a))) extra.push('--pretty=format:%h %ad %an: %s', '--date=short');
+    if (!rest.some((a) => LOG_HAS_LIMIT.test(a))) extra.push('--max-count=20');
+    return { args: [...head, ...extra, ...rest], filter: rest.some((a) => /^(-p|--patch)$/.test(a)) ? 'gitDiff' : 'gitLog' };
+  }
+  if (args[at] === 'show' && rest.some((a) => /^[^-].*:./.test(a))) return { args, filter: 'content' };
+  if (args[at] === 'diff' || args[at] === 'show') return { args, filter: 'gitDiff' };
+  return { args, filter: 'generic' };
+}
+
+function planNpm(all, tools) {
+  const exe = tools.path('npm');
+  const { at, prefix } = npmScope(all);
+  const args = all.slice(at);
+  const script = args[0] === 'run' ? args[1] || '' : (args[0] === 'test' || args[0] === 'start' ? args[0] : '');
+  if (!script) return { exe, args: all, filter: args[0] === 'ls' ? 'generic' : 'npm' };
+  const text = `${tools.npmScript(script, prefix)} ${args.slice(1).join(' ')}`;
+  const live = isLiveScript(script, text);
+  let filter = 'npm';
+  if (/test/.test(script)) filter = 'jsTest';
+  else if (/build/.test(script)) filter = 'ngBuild';
+  else if (/lint/.test(script)) filter = 'lint';
+  return { exe, args: all, filter, live };
+}
+
+// Uses the installed tool. Without one, npx behaves as if ktk was not involved.
+function nodeTool(name, args, tools) {
+  const exe = tools.nodeBin(name);
+  return exe ? { exe, args } : { exe: tools.path('npx'), args: [name, ...args] };
+}
+
+// Skips the same folders as rg, unless the search names one of them.
+function grepExcludes(args) {
+  if (args.some((a) => /(^|[\\/])(\.git|node_modules)([\\/]|$)/.test(a))) return [];
+  return ['--exclude-dir=.git', '--exclude-dir=node_modules'];
+}
+
+function plan(name, args, tools) {
+  const noglob = { MSYS: 'noglob' };
+  const utf8 = { PYTHONIOENCODING: 'utf-8' };
+  switch (name) {
+    case 'git': return planGit(args, tools);
+    case 'mvn': return {
+      exe: tools.maven(),
+      args: ['-B', '-Dstyle.color=never', ...(tools.mavenSettings ? ['-s', tools.mavenSettings] : []), ...args],
+      filter: 'maven', env: tools.buildEnv('maven'),
+      live: args.some((a) => MVN_LIVE.test(a)),
+    };
+    case 'gradle': return {
+      exe: tools.gradle(), args: ['--console=plain', ...args], filter: 'gradle', env: tools.buildEnv('gradle'),
+      live: args.some((a) => GRADLE_LIVE.test(a)),
+    };
+    case 'npm': return planNpm(args, tools);
+    case 'ng': return {
+      ...nodeTool('ng', args, tools), filter: args[0] === 'test' ? 'jsTest' : args[0] === 'lint' ? 'lint' : 'ngBuild',
+      live: args[0] === 'serve' || isWatch(args) || (args[0] === 'test' && !args.some((a) => NO_WATCH.test(a))),
+    };
+    case 'jest': return { ...nodeTool('jest', args, tools), filter: 'jsTest', live: isWatch(args) };
+    case 'vitest': return { ...nodeTool('vitest', args, tools), filter: 'jsTest', live: isWatch(args) || !(args[0] === 'run' || args.includes('--run')) };
+    case 'tsc': case 'eslint': case 'prettier': return { ...nodeTool(name, args, tools), filter: 'lint', live: name === 'tsc' && isWatch(args) };
+    case 'pytest': return { exe: tools.python(), args: ['-m', 'pytest', ...args], filter: 'pytest', env: utf8 };
+    case 'mypy': return { exe: tools.python(), args: ['-m', 'mypy', ...args], filter: 'lint', env: utf8 };
+    case 'pip': return { exe: tools.python(), args: ['-m', 'pip', ...args], filter: 'pip', env: utf8 };
+    case 'ruff': return { exe: tools.path('ruff'), args, filter: 'lint', live: isWatch(args) };
+    case 'ls': return { exe: tools.unix('ls'), args, filter: 'ls' };
+    case 'find': return { exe: tools.unix('find'), args, filter: 'find', env: noglob };
+    case 'grep': return { exe: tools.unix('grep'), args: [...grepExcludes(args), ...args], filter: 'search', env: noglob };
+    case 'rg': return { exe: tools.path('rg'), args: ['--line-number', '--no-heading', '--color=never', ...args], filter: 'search' };
+    default: throw new Error(`unsupported command "${name}"; use "ktk raw ${name} ..."`);
+  }
+}
+module.exports = { plan };
 ```
-
-Returns `{ exe, args, filter, env?, live? }`. `filter` is a key of `FILTERS`. Missing `env` means `{}`. Missing `live` means `false`.
-
-| name | exe | args | filter | live is true when |
-|---|---|---|---|---|
-| `git` | `tools.path('git')` | see Git table | see Git table | never |
-| `mvn` | `tools.maven()` | `-B`, `-Dstyle.color=never`, then `-s <mavenSettings>` when set, then args | `maven` | an argument matches `MVN_LIVE` |
-| `gradle` | `tools.gradle()` | `--console=plain`, then args | `gradle` | an argument matches `GRADLE_LIVE` |
-| `npm` | `tools.path('npm')` | args | see npm rules | see npm rules |
-| `ng` | `tools.nodeBin('ng')` | args | `test`: `jsTest`, `lint`: `lint`, otherwise `ngBuild` | `args[0]` is `serve`, or `isWatch(args)`, or `args[0]` is `test` and no argument matches `NO_WATCH` |
-| `jest` | `tools.nodeBin('jest')` | args | `jsTest` | `isWatch(args)` |
-| `vitest` | `tools.nodeBin('vitest')` | args | `jsTest` | `isWatch(args)`, or neither `args[0]` is `run` nor args include `--run` |
-| `tsc` | `tools.nodeBin('tsc')` | args | `lint` | `isWatch(args)` |
-| `eslint`, `prettier` | `tools.nodeBin(name)` | args | `lint` | never |
-| `pytest` | `tools.python()` | `-m`, `pytest`, then args | `pytest` | never |
-| `mypy` | `tools.python()` | `-m`, `mypy`, then args | `lint` | never |
-| `pip` | `tools.python()` | `-m`, `pip`, then args | `pip` | never |
-| `ruff` | `tools.path('ruff')` | args | `lint` | `isWatch(args)` |
-| `ls` | `tools.unix('ls')` | args | `ls` | never |
-| `find` | `tools.unix('find')` | args | `find` | never |
-| `grep` | `tools.unix('grep')` | args | `search` | never |
-| `rg` | `tools.path('rg')` | `--line-number`, `--no-heading`, `--color=never`, then args | `search` | never |
-| any other name | throw `Error('unsupported command "<name>"; use "ktk raw <name> ..."')` | | | |
-
-`env`: `mvn` uses `tools.javaEnv('maven')`, `gradle` uses `tools.javaEnv('gradle')`, `find` and `grep` use `{ MSYS: 'noglob' }` so that Git for Windows does not expand patterns such as `*.java`.
-
-**Git table.** `at = gitSubIndex(args)`, `sub = args[at]`, `head = args.slice(0, at + 1)`, `rest = args.slice(at + 1)`.
-
-| sub | args | filter |
-|---|---|---|
-| `status` and `rest` is empty | head, `--porcelain=v1`, `--branch` | `gitStatus` |
-| `log` | head, extra, rest. `extra` starts empty. Add `--pretty=format:%h %ad %an: %s` and `--date=short` when no item of `rest` matches `LOG_HAS_FORMAT`. Then add `--max-count=20` when no item of `rest` matches `LOG_HAS_LIMIT` | `gitDiff` when `rest` contains `-p` or `--patch`, otherwise `gitLog` |
-| `diff`, `show` | args | `gitDiff` |
-| anything else | args | `generic` |
-
-**npm rules.**
-
-1. `script` = `args[1]` (or `''`) when `args[0]` is `run`. `script` = `args[0]` when `args[0]` is `test` or `start`. Otherwise `script` = `''`.
-2. If `script` is `''`: filter is `generic` when `args[0]` is `ls`, otherwise `npm`. `live` is false. Stop.
-3. `text` = `tools.npmScript(script)`, a space, and `args.slice(1)` joined with spaces.
-4. `live = isLiveScript(script, text)`.
-5. filter: `jsTest` when `script` contains `test`, else `ngBuild` when it contains `build`, else `lint` when it contains `lint`, else `npm`.
 
 ### src/native.js
 
-Exports: `tree(cwd, args)` and `cat(cwd, args)`. Both return `{ rawBytes, text }` and throw `Error` on failure.
+`tree(cwd, args)` and `cat(cwd, args)` return `{ rawBytes, text }` and throw `Error` on failure. **Copy exactly** as the complete file:
 
-`tree`:
+```js
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const { toLines, finish } = require('./text');
+const { NOISE_DIRS } = require('./filters');
 
-1. With `-L <n>` as the first two arguments: depth is `n` and the folder is `args[2]`. Otherwise depth is 3 and the folder is `args[0]`. Default folder: `.`.
-2. If the folder does not exist or is not a folder, throw `Error('not a directory: <folder>')`.
-3. The first output line is the folder as given.
-4. Walk recursively. Sort entries by name with `a.name < b.name ? -1 : 1`. Each entry is one line: two spaces per level (first level = 1), the name, and `/` for folders. Go down only while the level is smaller than depth.
-5. Do not print or enter folders whose name is in `NOISE_DIRS`. Remember their names.
-6. Stop collecting when more than 1000 lines exist.
-7. `text` = `finish(lines, 200).text`. If folders were hidden, add the line `[ktk: hidden folders: <unique sorted names joined with ", ">]`.
-8. `rawBytes` = byte length of all collected lines joined with `\n`.
+function tree(cwd, args) {
+  const hasDepth = args[0] === '-L';
+  const depth = hasDepth ? Number(args[1]) : 3;
+  const root = (hasDepth ? args[2] : args[0]) || '.';
+  const base = path.resolve(cwd, root);
+  if (!fs.existsSync(base) || !fs.statSync(base).isDirectory()) throw new Error(`not a directory: ${root}`);
+  const out = [root];
+  const hidden = new Set();
+  const walk = (dir, level) => {
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    entries.sort((a, b) => (a.name < b.name ? -1 : 1));
+    for (const e of entries) {
+      if (out.length > 1000) return;
+      const isDir = e.isDirectory();
+      if (isDir && NOISE_DIRS.includes(e.name)) { hidden.add(e.name); continue; }
+      out.push(`${'  '.repeat(level)}${e.name}${isDir ? '/' : ''}`);
+      if (isDir && level < depth) walk(path.join(dir, e.name), level + 1);
+    }
+  };
+  walk(base, 1);
+  let { text } = finish(out, 200);
+  if (hidden.size) text += `\n[ktk: hidden folders: ${[...hidden].sort().join(', ')}]`;
+  return { rawBytes: Buffer.byteLength(out.join('\n')), text };
+}
 
-`cat`:
+// Windows tools often save UTF-16. Returns null for binary data.
+function decode(data) {
+  if (data[0] === 0xff && data[1] === 0xfe) return data.subarray(2).toString('utf16le');
+  if (data[0] === 0xfe && data[1] === 0xff) return Buffer.from(data.subarray(2, 2 + 2 * Math.floor((data.length - 2) / 2))).swap16().toString('utf16le');
+  if (data.subarray(0, 8000).includes(0)) return null;
+  return data.toString('utf8').replace(/^\uFEFF/, '');
+}
 
-1. If there is not exactly one argument, throw `Error('usage: ktk cat <file>')`.
-2. Read the file as a Buffer. On error throw `Error('cannot read <file>: <error code>')`.
-3. If the first 8000 bytes contain a zero byte, `text` is `[binary file, <size> bytes]`.
-4. Otherwise `lines = toLines(content)`. Remove one empty last line. `res = finish(lines, 400, 500, true)`.
-5. If `res.truncated`, add the line `[ktk: shortened; the file has <lines.length> lines, read it directly for the rest]`.
-6. `rawBytes` = file size.
+function cat(cwd, args) {
+  if (args.length !== 1) throw new Error('usage: ktk cat <file>');
+  let data;
+  try { data = fs.readFileSync(path.resolve(cwd, args[0])); } catch (e) { throw new Error(`cannot read ${args[0]}: ${e.code}`); }
+  const text = decode(data);
+  if (text === null) return { rawBytes: data.length, text: `[binary file, ${data.length} bytes]` };
+  const lines = toLines(text);
+  if (lines[lines.length - 1] === '') lines.pop();
+  const res = finish(lines, 400, 500, true);
+  if (res.truncated) res.text += `\n[ktk: shortened; the file has ${lines.length} lines, read it directly for the rest]`;
+  return { rawBytes: data.length, text: res.text };
+}
+module.exports = { tree, cat };
+```
 
 ### src/run.js
 
@@ -1089,7 +1303,7 @@ const stubTools = (scripts = {}) => ({
   unix: (n) => `${T}${n}.exe`,
   maven: () => `${T}mvn.cmd`,
   mavenSettings: 'C:\\s.xml',
-  javaEnv: () => ({}),
+  buildEnv: () => ({}),
   npmScript: (n) => scripts[n] || '',
   nodeBin: (n) => `${T}${n}.cmd`,
   python: () => `${T}python.exe`,
@@ -1109,7 +1323,7 @@ const stubTools = (scripts = {}) => ({
 
 ### Property 2: Unsafe syntax is never rewritten
 
-*For any* command line, if the Rewriter returns a rewrite, then the result contains, outside double quotes, no `<`, no `^`, no single `|` and no `>` except in `2>&1`.
+*For any* command line, if the Rewriter returns a rewrite, then the result contains, outside double quotes, no `<`, no `^`, no single `|` and no `>`, except in `2>&1`, `2>nul`, `| head`, `| tail` and `| more`.
 
 **Validates: Requirements 2.1**
 

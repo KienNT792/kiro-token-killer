@@ -31,4 +31,7 @@ test('project executables win over PATH', () => {
   assert.strictEqual(tools.npmScript('build'), '');
   put(path.join(cwd, 'package.json'), '{"scripts":{"build":"x"}}');
   assert.strictEqual(tools.npmScript('build'), 'x');
+  put(path.join(cwd, 'web', 'package.json'), '{"scripts":{"build":"y"}}');
+  assert.strictEqual(tools.npmScript('build', 'web'), 'y');
+  assert.strictEqual(tools.nodeBin('tsc'), null);
 });

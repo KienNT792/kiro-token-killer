@@ -1,4 +1,8 @@
 'use strict';
+// Harmless endings: ktk merges stderr itself and already shortens the output.
+const ENDING = /^(2>&1|2>nul|\|\s*(?:(?:head|tail)(?:\s+-(?:n\s*)?\d+)?|more))(?=\s*(?:&|\||$))/i;
+const ENDINGS = /(?:\s*(?:2>&1|2>nul|\|\s*(?:(?:head|tail)(?:\s+-(?:n\s*)?\d+)?|more)))+(\s*)$/i;
+
 // Splits a cmd.exe command line on &&, || and & outside double quotes.
 // Returns [segment, separator, segment, ...] or null when the line must not be touched.
 function split(command) {
@@ -10,10 +14,9 @@ function split(command) {
     const c = command[i];
     if (c === '"') { quoted = !quoted; cur += c; continue; }
     if (quoted) { cur += c; continue; }
-    if (c === '2' && /\s$/.test(cur) && command.startsWith('2>&1', i) && /^\s*(&|\|\||$)/.test(command.slice(i + 4))) {
-      cur += '2>&1';
-      i += 3;
-      continue;
+    if ((c === '2' && /\s$/.test(cur)) || (c === '|' && command[i + 1] !== '|')) {
+      const m = ENDING.exec(command.slice(i));
+      if (m) { cur += m[0]; i += m[0].length - 1; continue; }
     }
     const two = command.slice(i, i + 2);
     if (two === '&&' || two === '||') { parts.push(cur, two); cur = ''; i++; continue; }
@@ -29,8 +32,11 @@ function split(command) {
 const BATCH_TOOLS = ['mvn', 'gradle', 'npm', 'ng', 'jest', 'vitest', 'tsc', 'eslint', 'prettier'];
 const NPX_TOOLS = ['ng', 'jest', 'vitest', 'tsc', 'eslint', 'prettier'];
 const PY_MODULES = ['pytest', 'mypy', 'pip'];
+// The output of these tools is only a report, so "| tail" and similar can be dropped.
+const REPORT_TOOLS = [...BATCH_TOOLS, 'pytest', 'mypy', 'ruff', 'pip'];
 const some = (args, re) => args.some((a) => re.test(a));
 const isWatch = (args) => some(args, /^(--watch|--watch=true|--watchAll|-w)$/);
+const isJson = (args) => some(args, /^--?[\w-]*json|^json$|=json$/); // machine-readable output
 const slash = (args) => some(args, /^\//); // cmd.exe style switch such as /f
 
 // Skips the global options --no-pager and -C <path>. Returns the index of the git subcommand.
@@ -40,13 +46,25 @@ function gitSubIndex(args) {
   return i;
 }
 
+// Skips npm options before the command. Returns its index and the --prefix folder.
+function npmScope(args) {
+  let at = 0;
+  let prefix = '';
+  for (;;) {
+    if (args[at] === '--prefix') { prefix = args[at + 1] || ''; at += 2; }
+    else if (/^--prefix=/.test(args[at] || '')) { prefix = args[at].slice(9); at++; }
+    else if (/^(-s|--silent)$/.test(args[at] || '')) at++;
+    else return { at, prefix };
+  }
+}
+
 const ELIGIBLE = {
   git: (a) => {
     const at = gitSubIndex(a);
     const rest = a.slice(at + 1);
     if (some(rest, /^--output/)) return false;
     if (a[at] === 'branch') return rest.every((x) => /^(-a|-r|-v|-vv|--all|--list)$/.test(x));
-    return ['status', 'diff', 'log', 'show', 'fetch'].includes(a[at]);
+    return ['status', 'diff', 'log', 'show', 'fetch', 'ls-files', 'blame'].includes(a[at]);
   },
   mvn: (a) => {
     const goals = a.filter((x) => !x.startsWith('-'));
@@ -55,8 +73,11 @@ const ELIGIBLE = {
   },
   gradle: (a) => some(a, /^(.*:)?(build|test|check|classes|testClasses|dependencies|assemble\w*|compile\w*|lint\w*)$/)
     && !some(a, /^(.*:)?(publish\w*|bootRun|run)$|^--continuous$|^-t$/),
-  npm: (a) => !isWatch(a) && (['test', 'ci', 'install', 'ls'].includes(a[0])
-    || (a[0] === 'run' && /^(build|test|lint)/.test(a[1] || '') && !/watch|serve|dev/.test(a[1]))),
+  npm: (all) => {
+    const a = all.slice(npmScope(all).at);
+    return !isWatch(a) && (['test', 'ci', 'install', 'ls'].includes(a[0])
+      || (a[0] === 'run' && /^(build|test|lint)/.test(a[1] || '') && !/watch|serve|dev/.test(a[1])));
+  },
   ng: (a) => !isWatch(a) && (a[0] === 'build' || a[0] === 'lint'
     || (a[0] === 'test' && some(a, /^(--watch=false|--no-watch)$/))),
   jest: (a) => !isWatch(a),
@@ -79,21 +100,26 @@ const ELIGIBLE = {
 };
 
 function rewriteSegment(segment) {
-  const text = segment.replace(/\s+2>&1(\s*)$/, '$1');
+  const text = segment.replace(ENDINGS, '$1');
   const tokens = [...text.matchAll(/(?:"[^"]*"|[^\s"])+/g)]
     .map((m) => ({ value: m[0].replace(/"/g, ''), start: m.index, end: m.index + m[0].length }));
-  if (tokens.length === 0) return null;
-  const words = tokens.map((t) => t.value);
-  let used = 1; // number of leading tokens replaced by the tool name
-  let name = words[0].toLowerCase().replace(/\.(cmd|bat|exe)$/, '');
-  if (/^\.[\\/](mvnw|gradlew)$/.test(name)) name = name.slice(2);
+  const first = tokens.length > 1 && tokens[0].value.toLowerCase() === 'call' ? 1 : 0;
+  const words = tokens.slice(first).map((t) => t.value);
+  if (words.length === 0) return null;
+  let used = 1; // number of words replaced by the tool name
+  let name = words[0].toLowerCase().replace(/\.(cmd|bat|exe)$/, '').replace(/\//g, '\\');
+  if (/^\.\\(mvnw|gradlew)$/.test(name)) name = name.slice(2);
+  else if (/\\plugins\\maven\\lib\\maven3\\bin\\mvn$/.test(name)) name = 'mvn'; // Maven bundled with IntelliJ IDEA
+  else if (/^(\.\\)?\.?venv\\scripts\\(python|pytest|mypy|pip)$/.test(name)) name = name.slice(name.lastIndexOf('\\') + 1);
   if (name === 'npx' && NPX_TOOLS.includes(words[1])) { name = words[1]; used = 2; }
   else if (['python', 'python3', 'py'].includes(name) && words[1] === '-m' && PY_MODULES.includes(words[2])) { name = words[2]; used = 3; }
   name = { mvnw: 'mvn', gradlew: 'gradle', pip3: 'pip', type: 'cat' }[name] || name;
-  if (!Object.prototype.hasOwnProperty.call(ELIGIBLE, name)) return null;
+  const args = words.slice(used);
+  if (!Object.prototype.hasOwnProperty.call(ELIGIBLE, name) || !ELIGIBLE[name](args)) return null;
   if (BATCH_TOOLS.includes(name) && text.includes('%')) return null;
-  if (!ELIGIBLE[name](words.slice(used))) return null;
-  return `${text.slice(0, tokens[0].start)}ktk ${name}${text.slice(tokens[used - 1].end)}`;
+  if (REPORT_TOOLS.includes(name) ? isJson(args) : /\|/.test(segment.slice(text.length))) return null;
+  if (name === 'rg' && args.includes('--json')) return null;
+  return `${text.slice(0, tokens[0].start)}ktk ${name}${text.slice(tokens[first + used - 1].end)}`;
 }
 
 // Returns the rewritten command, or null when the command must run unchanged.
@@ -108,4 +134,4 @@ function rewrite(command) {
   }
   return changed ? parts.join('') : null;
 }
-module.exports = { rewrite, gitSubIndex, isWatch };
+module.exports = { rewrite, gitSubIndex, npmScope, isWatch };

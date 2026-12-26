@@ -72,6 +72,15 @@ function javaEnv(ctx, cfg, tool) {
   return home ? { JAVA_HOME: home } : {};
 }
 
+// Older JDKs print with the Windows code page, which breaks Vietnamese text.
+// These options change only the console encoding, not how source files are read.
+const UTF8_CONSOLE = '-Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8 -Dsun.stdout.encoding=UTF-8 -Dsun.stderr.encoding=UTF-8';
+
+function buildEnv(ctx, cfg, tool) {
+  const key = tool === 'maven' ? 'MAVEN_OPTS' : 'GRADLE_OPTS';
+  return { ...javaEnv(ctx, cfg, tool), [key]: `${UTF8_CONSOLE} ${ctx.env[key] || ''}`.trim() };
+}
+
 function ideaDirs(ctx) {
   const { ProgramFiles, LOCALAPPDATA } = ctx.env;
   const roots = [
@@ -101,4 +110,4 @@ function findMaven(ctx, cfg) {
   return onPath ? { exe: onPath, source: 'PATH' } : null;
 }
 
-module.exports = { majorVersion, versionIn, requiredJava, jdkVersion, findJdks, javaEnv, findMaven };
+module.exports = { majorVersion, versionIn, requiredJava, jdkVersion, findJdks, javaEnv, buildEnv, findMaven };
