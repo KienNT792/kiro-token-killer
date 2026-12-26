@@ -112,14 +112,15 @@ function page(lines, range, command) {
   return `${text}\n[ktk: lines ${from}-${to} of ${lines.length}${next}]`;
 }
 
-function cat(cwd, args) {
+// mask runs on the whole file, because a private key spans several lines.
+function cat(cwd, args, mask = (t) => t) {
   const usage = 'usage: ktk cat <file> [<from>-<to>]';
   if (args.length < 1 || args.length > 2) throw new Error(usage);
   let data;
   try { data = fs.readFileSync(path.resolve(cwd, args[0])); } catch (e) { throw new Error(`cannot read ${args[0]}: ${e.code}`); }
   const content = decode(data);
   if (content === null) return { rawBytes: data.length, code: 0, text: `[binary file, ${data.length} bytes]` };
-  const lines = toLines(content);
+  const lines = toLines(mask(content));
   if (lines[lines.length - 1] === '') lines.pop();
   const command = (from, to) => `ktk cat ${/\s/.test(args[0]) ? `"${args[0]}"` : args[0]} ${from}-${to}`;
   if (args.length === 2) {

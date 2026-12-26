@@ -25,7 +25,7 @@ flowchart LR
   tools --> context[context.js]
   tools --> java[java.js]
   run --> spawn[spawn.js] --> Tool[real tool]
-  run --> filters[filters.js] --> text[text.js]
+  run --> mask[mask.js] --> filters[filters.js] --> text[text.js]
   run --> store[store.js]
 ```
 
@@ -43,13 +43,14 @@ flowchart LR
 | `src/context.js` | context object, configuration, executable search | |
 | `src/store.js` | logs and statistics | |
 | `src/java.js` | Maven and JDK selection | `context` |
+| `src/mask.js` | masking of sensitive data | |
 | `src/hook.js` | hook logic | `rewrite` |
 | `src/plan.js` | tool name and arguments to a run plan | `rewrite` |
 | `src/tools.js` | real executable lookup used by the plan | `context`, `java` |
 | `src/native.js` | `tree`, `dir` and `cat` | `text`, `paths` |
 | `src/setup.js` | `ktk install`, `ktk uninstall` | |
 | `src/update.js` | `ktk update` | |
-| `src/report.js` | `ktk doctor`, `ktk gain` | `context`, `java`, `store` |
+| `src/report.js` | `ktk doctor`, `ktk gain` | `context`, `java`, `store`, `mask` |
 | `src/run.js` | Runner | all of the above except `hook`, `setup`, `update`, `report` |
 | `src/cli.js` | command dispatch | all |
 
@@ -64,7 +65,7 @@ Create no other source files. Load project modules with relative paths, for exam
 ```json
 {
   "name": "kiro-token-killer",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Shortens command output before Kiro reads it",
   "private": true,
   "license": "UNLICENSED",
@@ -717,8 +718,9 @@ const MAX_AGE = 24 * 60 * 60 * 1000;
 const MAX_OUTPUTS = 50;
 const MAX_BYTES = 50 * MIB;
 
+// The "m" in the name marks masked content. Unmasked files of earlier versions do not match and are deleted.
 const logDir = (ctx) => path.join(ctx.dataDir, 'logs');
-const OUTPUT_NAME = /^((\d+)-([a-z][a-z0-9]{3})-([0-9a-f]{12}))\.(raw|txt|tree)$/;
+const OUTPUT_NAME = /^((\d+)-([a-z][a-z0-9]{3})-(m[0-9a-f]{12}))\.(raw|txt|tree)$/;
 
 // Saved outputs, newest first: { base, time, id, hash, files: [names] }
 function listOutputs(ctx) {
@@ -764,7 +766,7 @@ function saveOutput(ctx, { lines, isTree, raw }) {
   try {
     fs.mkdirSync(logDir(ctx), { recursive: true });
     const text = lines && lines.join('\n');
-    const hash = crypto.createHash('sha256').update(JSON.stringify([text, Boolean(isTree)])).update(raw || '').digest('hex').slice(0, 12);
+    const hash = `m${crypto.createHash('sha256').update(JSON.stringify([text, Boolean(isTree)])).update(raw || '').digest('hex').slice(0, 12)}`;
     const outputs = listOutputs(ctx);
     const same = outputs.find((o) => o.hash === hash);
     const id = same ? same.id : newId(new Set(outputs.map((o) => o.id)));
@@ -1093,14 +1095,15 @@ function page(lines, range, command) {
   return `${text}\n[ktk: lines ${from}-${to} of ${lines.length}${next}]`;
 }
 
-function cat(cwd, args) {
+// mask runs on the whole file, because a private key spans several lines.
+function cat(cwd, args, mask = (t) => t) {
   const usage = 'usage: ktk cat <file> [<from>-<to>]';
   if (args.length < 1 || args.length > 2) throw new Error(usage);
   let data;
   try { data = fs.readFileSync(path.resolve(cwd, args[0])); } catch (e) { throw new Error(`cannot read ${args[0]}: ${e.code}`); }
   const content = decode(data);
   if (content === null) return { rawBytes: data.length, code: 0, text: `[binary file, ${data.length} bytes]` };
-  const lines = toLines(content);
+  const lines = toLines(mask(content));
   if (lines[lines.length - 1] === '') lines.pop();
   const command = (from, to) => `ktk cat ${/\s/.test(args[0]) ? `"${args[0]}"` : args[0]} ${from}-${to}`;
   if (args.length === 2) {
@@ -1115,6 +1118,305 @@ function cat(cwd, args) {
 module.exports = { tree, dir, cat, isSwitch, parseRange, page };
 ```
 
+### src/mask.js
+
+Finds sensitive data and replaces it with `[MASKED:<type>]`. Types: `password`, `secret`, `phone`, `email`, `address`, `name`, `id`, `account`, `birthday`, and the types in `masking.json`.
+
+Order of work: XML elements, quoted name and value pairs, named fields, known values from environment variables and `.env` files, fixed patterns, company patterns. The number of lines does not change.
+
+**Copy exactly** as the complete file:
+
+```js
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const { StringDecoder } = require('string_decoder');
+
+// Words that end the name of a sensitive field, such as "password" in DB_PASSWORD or dbPassword.
+// Names are compared in lower case with single spaces: "phoneNumber" and "PHONE_NUMBER" become "phone number".
+const KEYS = {
+  password: ['password', 'passwd', 'pwd', 'pw', 'passphrase', 'passcode', 'db pass', 'user pass', 'mat khau', 'matkhau', 'mật khẩu', 'pin', 'pin code', 'otp', 'otp code'],
+  secret: ['secret', 'secret key', 'token', 'api key', 'apikey', 'access key', 'access key id', 'private key', 'encryption key', 'signing key', 'credential', 'credentials', 'authorization', 'cookie', 'set cookie', 'session id', 'jsessionid'],
+  phone: ['phone', 'phone number', 'phone no', 'mobile', 'mobile number', 'mobile no', 'telephone', 'msisdn', 'sdt', 'so dien thoai', 'số điện thoại', 'sđt', 'điện thoại'],
+  email: ['email', 'email address', 'mail address', 'e mail'],
+  address: ['address', 'address line', 'street', 'dia chi', 'diachi', 'địa chỉ'],
+  name: ['full name', 'fullname', 'customer name', 'first name', 'last name', 'holder name', 'account name', 'card holder', 'cardholder', 'ho ten', 'hoten', 'họ tên', 'họ và tên'],
+  id: ['cccd', 'cmnd', 'cmt', 'national id', 'citizen id', 'identity number', 'identity no', 'id card', 'id number', 'id no', 'passport', 'passport number', 'passport no', 'tax code', 'tax id', 'ma so thue', 'mã số thuế'],
+  account: ['account number', 'account no', 'account num', 'bank account', 'so tai khoan', 'số tài khoản', 'stk', 'iban', 'card number', 'card no', 'cardno', 'pan', 'cvv', 'cvc'],
+  birthday: ['dob', 'date of birth', 'birth date', 'birthday', 'birthdate', 'ngay sinh', 'ngày sinh'],
+};
+// Short names that also have harmless meanings: only a number is masked.
+const NUMERIC_ONLY = ['pin', 'pin code', 'otp', 'otp code', 'pan', 'cvv', 'cvc', 'id no', 'id number'];
+// "server.address" or "ip address" are not postal addresses.
+const TECHNICAL_ADDRESS = /(^| )(ip|ipv4|ipv6|mac|server|bind|bound|listen|remote|local|inet|socket|host|memory|base|broker|bootstrap|cluster|node|contract|web) address$/;
+
+const PATTERNS = [
+  ['secret', /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$(?![\s\S]))/g],
+  ['secret', /\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]*/g],
+  ['secret', /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|\bgh[pousr]_\w{30,}|\bgithub_pat_\w{30,}|\bglpat-[\w-]{18,}|\bxox[abprs]-[\w-]{10,}|\bsk-[\w-]{20,}|\bAIza[\w-]{35}/g],
+  ['secret', /(?<=\b(?:Bearer|Basic) )(?=[\w+/.~-]*[\d+/=.~])[\w+/.~-]{12,}=*/g],
+  ['password', /(?<=\b[a-z][a-z\d+.-]{0,30}:\/\/[^\s:/@"']{0,100}:)[^\s/@"']+(?=@)/gi],
+  ['email', /(?<![\w.%+-])(?!git@)[\w.%+-]{1,64}@(?:[a-z\d-]{1,63}\.){1,5}[a-z]{2,15}\b(?!\/)/gi],
+  ['phone', /(?<![\w.+/-])(?:\+84|84|0)[ .-]?(?:3|5|7|8|9)\d(?:[ .-]?\d){7}(?![\w-]|\.\d)/g, (v) => !/^0[ .-]/.test(v)],
+  ['account', /(?<![\w.-])(?:\d[ -]?){14,18}\d(?![\w-]|\.\d)/g, isCard],
+  ['address', /(?:(?<![\p{L}\d])\d[\d\p{L}/-]*,?\s+)?(?:(?<!\p{L})(?:đường|phố|ngõ|ngách|hẻm|thôn|ấp|tổ|phường|xã|thị trấn|quận|huyện)[ \t]+[\p{L}\d .]{1,40},?[ \t]*){2,}(?:(?:tp|tỉnh|thành phố)\.?[ \t]*[\p{L} .]{2,30})?/giu],
+];
+
+function isCard(value) {
+  const digits = value.replace(/\D/g, '');
+  if (!/^(4\d{15}|5[1-5]\d{14}|2[2-7]\d{14}|3[47]\d{13}|35\d{14}|6\d{15}|9704\d{12}(\d{3})?)$/.test(digits)) return false;
+  let sum = 0;
+  for (let i = 0; i < digits.length; i++) {
+    let d = Number(digits[digits.length - 1 - i]);
+    if (i % 2 === 1) { d *= 2; if (d > 9) d -= 9; }
+    sum += d;
+  }
+  return sum % 10 === 0;
+}
+
+const words = (name) => name
+  .replace(/([a-z\d])([A-Z])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+  .replace(/[^\p{L}\d]+/gu, ' ').trim().toLowerCase();
+
+function buildKeys(extra) {
+  const map = new Map();
+  for (const source of [KEYS, extra]) for (const [type, names] of Object.entries(source)) for (const n of names) map.set(words(n), type);
+  return map;
+}
+
+// Returns the type of a field name, or null.
+function classify(name, keys) {
+  const all = words(name).replace(/( (\d+|prod|uat|sit|dev|test|default|old|new|value|hash|encrypted))+$/, '').split(' ');
+  if (TECHNICAL_ADDRESS.test(all.join(' '))) return null;
+  for (let n = Math.min(4, all.length); n > 0; n--) {
+    const tail = all.slice(-n).join(' ');
+    if (keys.has(tail)) return { type: keys.get(tail), numeric: NUMERIC_ONLY.includes(tail) };
+  }
+  return null;
+}
+
+const PLACEHOLDER = /^(\$\{[^}]*\}|\$\w+|\$\(.*|#\{.*|%\w+%|\{\{.*|@[\w.]+@|<[\w -]+>|\*+|x{3,}|\[MASKED.*|null|nil|none|undefined|true|false|)$/i;
+const TYPE_NAME = /^(string|number|boolean|any|unknown|str|int|long|char\[\]|text|varchar.*|optional.*|list<.*|required|@\w+.*)$/i;
+
+// Decides whether an unquoted value is program code instead of data.
+function isCode(name, value, after, before) {
+  // const token = other.value (a literal is not code)
+  if (/(^|[\s(])(const|let|var|final|return)\s[^=]*$|[\w)]\.$/.test(before) && /^[A-Za-z_$(/`!][^\s]*(\s|$|[.(])/.test(value) && !/\d/.test(value.split(/[\s.(]/)[0])) return true;
+  if (/^(=>|>)/.test(value)) return true;
+  if (TYPE_NAME.test(value) || /^(string|number|boolean|any|&\w+)\b *(\||=>|\)|$)/.test(value)) return true;
+  if (/^(\{|\[|\(|\/\^)$|^(\{|\[|\() |^\(.*=>|^\/\^.*\/\w*$|^\/.*\/\w*$/.test(value)) return true; // object, list, function, regular expression
+  if (/^[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)+$/.test(value) && /^(,\s*$|\s*\|)/.test(after)) return true; // token: node.value,
+  if (/^(this\.|self\.|new |await |return |void |function\b|process\.env|System\.|os\.)/.test(value)) return true;
+  if (/^[A-Za-z_$][\w$.]*(\(|\[|<|\?\.|::)/.test(value + after)) return true; // getPassword(), map[key]
+  if (/^[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)*$/.test(value) && /^\s*(;|\+|\?|&&|\|\||=>|\{)/.test(after)) return true;
+  return words(value) === words(name) || words(value).endsWith(` ${words(name)}`) || words(name).endsWith(` ${words(value)}`);
+}
+
+// <name><separator><value>, for key=value, YAML, JSON, Java and TypeScript literals, and command options.
+const FIELD = /(?<![\p{L}\d_$.-])(-D|--?|)(["']?)((?:mật khẩu|số điện thoại|điện thoại|địa chỉ|họ và tên|họ tên|ngày sinh|số tài khoản|mã số thuế|[\p{L}_][\p{L}\d_]*(?:[.-][\p{L}\d_]+)*|(?:full|first|last|customer|phone|mobile|account|card|tax|passport|identity) (?:name|number|no|code)|date of birth))(\\?["']?\]?)([ \t]*(?:=>|->|:=|[=:])[ \t]*|[ \t]+)(?=[^\s=:])/giu;
+const WINDOW = 4096; // characters of a line that are examined at once, so that very long lines stay fast
+
+function maskFields(text, keys, hit) {
+  let out = '';
+  let last = 0;
+  let lineEnd = -1;
+  FIELD.lastIndex = 0;
+  for (let m = FIELD.exec(text); m; m = FIELD.exec(text)) {
+    const [all, dash, , name, , sep] = m;
+    const spaceOnly = !/[=:>]/.test(sep);
+    const arrow = sep.includes('=>') && !/^\\?["']/.test(text.slice(m.index + all.length, m.index + all.length + 2)); // token => token.value
+    // "Unexpected token: x" is a compiler message.
+    const kind = /(unexpected|illegal|invalid|expected) $/i.test(text.slice(Math.max(0, m.index - 12), m.index)) ? null : classify(name, keys);
+    // "--password value" and "CCCD 0123..." have no separator; other words need one.
+    // lastSignificantToken = "}" is a parser token: a quoted secret has letters or digits.
+    if (!kind || arrow || (spaceOnly && !(dash.startsWith('--') || (kind.type === 'id' && /^\d/.test(text.slice(m.index + all.length)))))) {
+      FIELD.lastIndex = m.index + Math.max(1, all.length - sep.length);
+      continue;
+    }
+    const start = m.index + all.length;
+    if (lineEnd < start) lineEnd = text.indexOf('\n', start) < 0 ? text.length : text.indexOf('\n', start);
+    const rest = text.slice(start, Math.min(lineEnd, start + WINDOW));
+    const quote = /^(\\?["'`])/.exec(rest);
+    let from = 0;
+    let length;
+    const before = text.slice(Math.max(0, m.index - 300), m.index).replace(/^[\s\S]*\n/, '');
+    let config = false; // a line such as "DB_PASSWORD=value", which is never program code
+    if (quote) {
+      from = quote[1].length;
+      const body = rest.slice(from);
+      const end = quote[1].length === 2 ? body.indexOf(quote[1]) : new RegExp(`(?<!\\\\)${quote[1]}`).exec(body)?.index ?? -1;
+      length = end < 0 ? body.length : end;
+    } else {
+      const alone = /^(.*:\d+:)?(\d+:)?[ \t+-]*(export |set |\[\w+\] )*$/i.test(before) && !dash;
+      config = alone && sep === '=' && !/[,;({]\s*$/.test(rest);
+      const free = ['address', 'name', 'birthday'].includes(kind.type) || /^(authorization|cookie|set cookie)$/.test(words(name));
+      if (spaceOnly) length = /^\S*?(?=[,;)]?(\s|$))/.exec(rest)[0].length;
+      else if (kind.numeric) length = /^\d*/.exec(rest)[0].length;
+      else if (alone && !/;\s*$/.test(rest)) length = rest.replace(/\s+(#|\/\/).*$/, '').replace(/[ \t]+[\w.-]+=\S.*$/, '').trimEnd().length;
+      else if (free) length = /^.*?(?=[ \t]*[,;|&][ \t]*["']?[\p{L}_][\p{L}\d_.-]*["']?[ \t]*[=:]|[)}\]"<]|;?\s*$)/u.exec(rest)[0].length;
+      else length = /^[^\s,;)}\]&"'<|]*/.exec(rest)[0].length;
+    }
+    const value = rest.slice(from, from + length);
+    if (from + length === rest.length) length = lineEnd - start - from; // also hides what is behind the window
+    const after = rest.slice(from + length, from + length + 200);
+    const skip = PLACEHOLDER.test(quote ? value : value.replace(/,$/, '')) || (kind.numeric && !/^\d[\d -]*$/.test(value)) || (!quote && !config && isCode(name, value.replace(/,$/, ''), value.endsWith(',') ? ',' : after, before))
+      || (kind.type === 'secret' && quote && !/[\p{L}\d]/u.test(value))
+      || (kind.type === 'address' && /^(\/|https?:|[\d.:]+$|\[|localhost|0x)/.test(value));
+    if (!skip) {
+      out += text.slice(last, start + from) + hit(kind.type);
+      last = start + from + length;
+    }
+    FIELD.lastIndex = Math.max(start + from + (skip ? 0 : length), m.index + 1);
+  }
+  return out + text.slice(last);
+}
+
+// put("password", "value"), name="password" value="value", and the same with single quotes
+const PAIR = /(["'])([\p{L}_][\p{L}\d_.-]{1,60})\1((?:,[ \t]*|[ \t]+(?:value|content)[ \t]*=[ \t]*))(["'])([^"'\n]+)(?=\4)/gu;
+
+function maskPairs(text, keys, hit) {
+  return text.replace(PAIR, (all, q, name, sep, quote, value) => {
+    const kind = classify(name, keys);
+    // ["phone", "email"] is a list of names.
+    if (!kind || PLACEHOLDER.test(value) || TYPE_NAME.test(value) || classify(value, keys) || (kind.numeric && !/^\d+$/.test(value))) return all;
+    if (sep.startsWith(',') && /^[a-z]+$/i.test(value)) return all; // ("password", "required")
+    return `${q}${name}${q}${sep}${quote}${hit(kind.type)}`;
+  });
+}
+
+// <password>value</password>
+const XML_FIELD = /(<([\w.-]+)(?:\s[^<>]*)?>)([^<>]+)(?=<\/\2>)/g;
+
+function maskXml(text, keys, hit) {
+  return text.replace(XML_FIELD, (all, open, name, value) => {
+    const kind = classify(name, keys);
+    if (!kind || PLACEHOLDER.test(value.trim()) || (kind.numeric && !/^\d+$/.test(value.trim()))) return all;
+    return open + hit(kind.type) + '\n'.repeat(value.split('\n').length - 1);
+  });
+}
+
+const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+// Reads KEY=value lines of an .env file.
+function envFile(file) {
+  let text;
+  try { text = fs.readFileSync(file, 'utf8'); } catch { return []; }
+  return [...text.matchAll(/^\s*(?:export\s+)?([\w.]+)\s*=\s*(.*?)\s*$/gm)].map((m) => [m[1], m[2].replace(/^(["'])(.*)\1$/, '$2')]);
+}
+
+// Values of sensitive environment variables and .env entries. They are masked wherever they appear.
+function secretValues(ctx, keys) {
+  let files = [];
+  try { files = fs.readdirSync(ctx.cwd).filter((n) => /^\.env(\.|$)/.test(n)); } catch { /* no folder */ }
+  const entries = [...Object.entries(ctx.env), ...files.flatMap((n) => envFile(path.join(ctx.cwd, n)))];
+  const values = new Map();
+  for (const [name, value] of entries) {
+    const kind = classify(name, keys);
+    if (!kind || !value || value.length < 6 || PLACEHOLDER.test(value)) continue;
+    if (/^[a-z]+$/i.test(value) && value.length < 12) continue; // "postgres" would also hide harmless text
+    values.set(value, kind.type);
+  }
+  return [...values].sort((a, b) => b[0].length - a[0].length);
+}
+
+// Additional company rules from masking.json. They can only add rules. An invalid file stops ktk,
+// because running with missing rules could show sensitive data.
+function loadRules(ctx) {
+  const file = path.join(ctx.dataDir, 'masking.json');
+  let text;
+  try { text = fs.readFileSync(file, 'utf8'); } catch (e) {
+    if (e.code === 'ENOENT') return { keys: {}, patterns: [] };
+    throw new Error(`cannot read ${file}: ${e.code}`);
+  }
+  try {
+    const { keys = {}, patterns = [] } = JSON.parse(text.replace(/^\uFEFF/, ''));
+    const valid = (type) => { if (typeof type !== 'string' || !/^[a-z][a-z-]*$/.test(type)) throw new Error(`invalid type "${type}"`); return type; };
+    for (const [type, names] of Object.entries(keys)) {
+      valid(type);
+      if (!Array.isArray(names) || !names.every((n) => typeof n === 'string' && words(n))) throw new Error(`keys.${type} must be a list of names`);
+    }
+    return {
+      keys,
+      patterns: patterns.map(({ type, regex, ignoreCase }) => {
+        const re = new RegExp(regex, ignoreCase ? 'giu' : 'gu');
+        if (typeof regex !== 'string' || re.test('')) throw new Error(`pattern for "${type}" is missing or matches empty text`);
+        return [valid(type), new RegExp(re.source, re.flags)];
+      }),
+    };
+  } catch (e) { throw new Error(`invalid ${file}: ${e.message}; no command is run without the masking rules`); }
+}
+
+// Counts the masked values in the text that is shown.
+function countMasked(text, counts = new Map()) {
+  for (const [, type] of text.matchAll(/\[MASKED:([a-z-]+)\]/g)) counts.set(type, (counts.get(type) || 0) + 1);
+  return counts;
+}
+
+// One short line for the agent, or ''.
+const notice = (counts) => (counts.size ? `[ktk: masked ${[...counts].map(([type, n]) => `${type} x${n}`).join(', ')}]` : '');
+
+// Adds the notice to a finished output.
+function withNotice(text) {
+  const line = notice(countMasked(text));
+  return line ? `${text}\n${line}` : text;
+}
+
+// mask(text) replaces sensitive data with [MASKED:<type>] and keeps the number of lines.
+function createMasker(ctx) {
+  const rules = loadRules(ctx);
+  const keys = buildKeys(rules.keys);
+  const values = secretValues(ctx, keys);
+  const valueTypes = new Map(values);
+  const valueRegex = values.length ? new RegExp(values.map(([v]) => escape(v)).join('|'), 'g') : null;
+  const hit = (type) => `[MASKED:${type}]`;
+  const mask = (text) => {
+    let out = maskFields(maskPairs(maskXml(text, keys, hit), keys, hit), keys, hit);
+    if (valueRegex) out = out.replace(valueRegex, (v) => hit(valueTypes.get(v)));
+    for (const [type, regex, check] of [...PATTERNS, ...rules.patterns]) {
+      out = out.replace(regex, (v) => {
+        if (check && !check(v)) return v;
+        return hit(type) + '\n'.repeat(v.split('\n').length - 1) + (/\s$/.test(v) && !v.includes('\n') ? ' ' : '');
+      });
+    }
+    return out;
+  };
+  return { mask, ruleCount: Object.keys(rules.keys).length + rules.patterns.length };
+}
+
+// Masks a stream line by line. Private keys that span lines stay hidden until their end line.
+class LineMasker {
+  constructor(masker, write, counts) { this.masker = masker; this.write = write; this.counts = counts; this.decoder = new StringDecoder('utf8'); this.rest = ''; this.inKey = false; }
+
+  add(chunk) {
+    this.rest += this.decoder.write(chunk);
+    const end = Math.max(this.rest.lastIndexOf('\n'), this.rest.lastIndexOf('\r')) + 1;
+    if (end === 0) return;
+    this.emit(this.rest.slice(0, end));
+    this.rest = this.rest.slice(end);
+  }
+
+  end() { this.emit(this.rest + this.decoder.end()); this.rest = ''; }
+
+  emit(text) {
+    if (!text) return;
+    let body = text;
+    if (this.inKey) {
+      const m = /-----END [A-Z ]*PRIVATE KEY-----/.exec(body);
+      if (!m) return;
+      body = body.slice(m.index + m[0].length).replace(/^\r?\n/, '');
+      this.inKey = false;
+    }
+    const begin = body.lastIndexOf('-----BEGIN ');
+    if (begin >= 0 && /^-----BEGIN [A-Z ]*PRIVATE KEY-----(?![\s\S]*-----END )/.test(body.slice(begin))) this.inKey = true;
+    const masked = this.masker.mask(body);
+    countMasked(masked, this.counts);
+    this.write(masked);
+  }
+}
+
+module.exports = { createMasker, LineMasker, notice, withNotice };
+```
+
 ### src/run.js
 
 **Copy exactly** as the complete file:
@@ -1127,6 +1429,7 @@ const { launch, Collector } = require('./spawn');
 const { loadConfig, which } = require('./context');
 const { createTools } = require('./tools');
 const { plan } = require('./plan');
+const { createMasker, LineMasker, notice, withNotice } = require('./mask');
 const { saveOutput, readOutput, pruneOutputs, recordStats } = require('./store');
 const native = require('./native');
 
@@ -1157,41 +1460,51 @@ function compose(raw, code, filterName, args, save) {
   return `${res.text}\n${hint(save(res.truncated ? res.full : null, res.isTree, noiseRemoved), res, noiseRemoved)}`;
 }
 
-// Resolves to { code, buffer }. Never rejects.
-function execute(spec, ctx) {
+// Resolves to { code, buffer }. Never rejects. In live mode the output is masked and printed line by line.
+function execute(spec, ctx, masker) {
   return new Promise((resolve) => {
     const collector = new Collector();
+    const counts = new Map();
+    const live = spec.live ? [process.stdout, process.stderr].map((s) => new LineMasker(masker, (t) => s.write(t), counts)) : [];
     const child = launch(spec.exe, spec.args, {
       cwd: ctx.cwd,
       env: { ...ctx.env, ...spec.env },
-      stdio: spec.live ? 'inherit' : ['ignore', 'pipe', 'pipe'],
+      stdio: [spec.live ? 'inherit' : 'ignore', 'pipe', 'pipe'],
     });
     let done = false;
-    const end = (code) => { if (!done) { done = true; resolve({ code, buffer: collector.toBuffer() }); } };
-    if (!spec.live) {
-      child.stdout.on('data', (d) => collector.add(d));
-      child.stderr.on('data', (d) => collector.add(d));
-    }
-    child.on('error', (e) => { process.stderr.write(`ktk: ${e.message}\n`); end(127); });
+    const end = (code) => {
+      if (done) return;
+      done = true;
+      for (const l of live) l.end();
+      if (notice(counts)) process.stdout.write(`${notice(counts)}\n`);
+      resolve({ code, buffer: collector.toBuffer() });
+    };
+    child.stdout.on('data', (d) => (live[0] || collector).add(d));
+    child.stderr.on('data', (d) => (live[1] || collector).add(d));
+    child.on('error', (e) => { process.stderr.write(`ktk: ${masker.mask(e.message)}\n`); end(127); });
     child.on('close', (code) => end(code === null ? 1 : code));
   });
 }
 
 async function run(name, args, ctx) {
   pruneOutputs(ctx); // also when this command saves nothing
+  const masker = createMasker(ctx); // throws before anything runs when the rules are invalid
   if (['tree', 'dir', 'cat'].includes(name)) {
-    const res = native[name](ctx.cwd, args);
-    let { text } = res;
-    if (res.truncated) text += `\n${hint(saveOutput(ctx, { lines: res.full, isTree: true, raw: null }), res, false)}`;
+    const res = native[name](ctx.cwd, args, masker.mask);
+    let text = masker.mask(res.text);
+    if (res.truncated) text += `\n${hint(saveOutput(ctx, { lines: res.full.map(masker.mask), isTree: true, raw: null }), res, false)}`;
+    text = withNotice(text);
     if (text) process.stdout.write(`${text}\n`);
     recordStats(ctx, { t: Date.now(), cmd: name, rawBytes: res.rawBytes, outBytes: Buffer.byteLength(text) });
     return res.code;
   }
   const spec = plan(name, args, createTools(ctx, loadConfig(ctx)));
   if (ctx.env.KTK_DISABLED === '1') spec.live = true;
-  const { code, buffer } = await execute(spec, ctx);
+  const { code, buffer } = await execute(spec, ctx, masker);
   if (spec.live) return code;
-  const text = compose(buffer.toString('utf8'), code, spec.filter, spec.args, (lines, isTree, wantsRaw) => saveOutput(ctx, { lines, isTree, raw: wantsRaw ? buffer : null }));
+  // Masked before filtering and saving, so that no later step sees the original values.
+  const output = masker.mask(clean(buffer.toString('utf8')));
+  const text = withNotice(compose(output, code, spec.filter, spec.args, (lines, isTree, wantsRaw) => saveOutput(ctx, { lines, isTree, raw: wantsRaw ? Buffer.from(output) : null })));
   if (text) process.stdout.write(`${text}\n`);
   recordStats(ctx, { t: Date.now(), cmd: name, rawBytes: buffer.length, outBytes: Buffer.byteLength(text) });
   return code;
@@ -1201,7 +1514,7 @@ async function raw(args, ctx) {
   if (args.length === 0) throw new Error('usage: ktk raw <command> [args]');
   const exe = which(ctx, args[0]);
   if (!exe) throw new Error(`${args[0]} not found on PATH`);
-  return (await execute({ exe, args: args.slice(1), live: true }, ctx)).code;
+  return (await execute({ exe, args: args.slice(1), live: true }, ctx, createMasker(ctx))).code;
 }
 // "ktk show <id> [raw] [<from>-<to>]": prints a range of a saved output.
 function show(args, ctx) {
@@ -1226,6 +1539,7 @@ function show(args, ctx) {
     }
     text = [...parents, text].join('\n');
   }
+  text = withNotice(text);
   process.stdout.write(`${text}\n`);
   // Counted as cost, so that "ktk gain" stays honest.
   recordStats(ctx, { t: Date.now(), cmd: 'show', rawBytes: 0, outBytes: Buffer.byteLength(text) });
@@ -1305,6 +1619,7 @@ inclusion: always
 - Angular tests: run `ktk ng test --watch=false`.
 - Never add a pipe or a redirect to these commands. ktk already shortens the output.
 - Hidden parts are marked with line numbers. Run the `ktk show <id> <from>-<to>` command from the last line only when the shown lines are not enough. Never run the original command again for that.
+- `[MASKED:<type>]` replaces sensitive data such as passwords, phone numbers and addresses. Never write this text into a file, never guess the value, and never try to read it in another way. When you edit a line that contains it, keep the original value and change only the other parts.
 - For unfiltered output run `ktk raw <command>`.
 ```
 
@@ -1318,7 +1633,7 @@ const FILES = [
   { rel: path.join('hooks', 'ktk.json'), marker: '"ktk-rewrite"', content: (script, deny) => `${JSON.stringify(hookConfig(script, deny), null, 2)}\n` },
   { rel: path.join('steering', 'ktk.md'), marker: '# Kiro Token Killer (ktk)', content: () => STEERING },
 ];
-const DATA_FILES = ['config.json', 'stats.jsonl', 'hook-debug.log', 'projects.json'];
+const DATA_FILES = ['config.json', 'stats.jsonl', 'hook-debug.log', 'projects.json', 'masking.json'];
 
 const read = (file) => { try { return fs.readFileSync(file, 'utf8'); } catch { return null; } };
 const removeIfEmpty = (dir) => { try { fs.rmdirSync(dir); } catch { /* missing or not empty */ } };
@@ -1482,6 +1797,7 @@ Exports: `doctorLines(ctx)` and `gainLines(ctx)`. Both return `string[]`.
 | `project java` | `cfg.java`, otherwise `requiredJava(ctx.cwd)` |
 | `hook (project)` | full path of `.kiro\hooks\ktk.json` in `ctx.cwd` when that file exists |
 | `hook (global)` | full path of `.kiro\hooks\ktk.json` in `ctx.home` when that file exists |
+| `masking` | `on, <ruleCount> company rules` with `createMasker(ctx).ruleCount`, or `ERROR <message>` when `createMasker` throws |
 | `ktk on PATH` | `which(ctx, 'ktk')` |
 
 `gainLines`: with no statistics return `['no data yet']`. Otherwise a header row, one row per `cmd` sorted ascending, and a last row `TOTAL`. Columns: `command` (`padEnd(10)`), `runs` (`padStart(6)`), `raw tokens` (`padStart(12)`), `ktk tokens` (`padStart(12)`), `saved` (`padStart(8)`), joined without a separator. Tokens = `Math.round(bytes / 4)`. Saved = `Math.round((1 - out / raw) * 100) + '%'`, or `0%` when raw is 0.
@@ -1504,12 +1820,21 @@ Export: `main(argv, ctx = createContext())`, async, returns the exit code. `cmd 
 | `raw` | `raw(args, ctx)` | from the command |
 | anything else | `run(cmd, args, ctx)` | from the tool |
 
-Except for `hook`, catch every error, write `ktk: <message>\n` to stderr and return 1.
+Except for `hook`, catch every error, write `ktk: <text>\n` to stderr and return 1. `<text>` is `e.message` when it contains `masking.json`, otherwise `safe(ctx, e.message)`.
+
+`safe`, **copy exactly:**
+
+```js
+// Error messages and debug logs can contain command arguments. Without valid rules nothing of them is shown.
+function safe(ctx, text) {
+  try { return require('./mask').createMasker(ctx).mask(text); } catch { return '(hidden, because masking.json is invalid; run "ktk doctor")'; }
+}
+```
 
 `hook`: put everything in one `try` block. In `catch`, return 0.
 
 1. Read all of stdin as UTF-8.
-2. If `ctx.env.KTK_DEBUG` is `'1'`, call `debugLog(ctx, input)`.
+2. If `ctx.env.KTK_DEBUG` is `'1'`, call `debugLog(ctx, safe(ctx, input))`.
 3. Call `handleHook(input, { deny: args.includes('--deny'), disabled: ctx.env.KTK_DISABLED === '1', log: (t) => debugLog(ctx, t) })`.
 4. Write `stdout` and `stderr` of the result and return `code`.
 
@@ -1611,6 +1936,19 @@ All keys are optional.
 { "java": 8 }
 ```
 
+### masking.json in the user data folder
+
+Company rules for masking. Both keys are optional. The rules are added to the built-in ones and cannot remove them.
+
+```json
+{
+  "keys": { "account": ["custody code"] },
+  "patterns": [{ "type": "employee", "regex": "EMP\\d{5}", "ignoreCase": true }]
+}
+```
+
+`keys`: a type and names of fields, in lower case with spaces. `custody code` matches `custodyCode`, `CUSTODY_CODE` and `custody-code`. `patterns`: a type and a JavaScript regular expression.
+
 ### projects.json in the user data folder
 
 An array of absolute project folders: `["C:\\work\\api"]`
@@ -1629,6 +1967,7 @@ One JSON object per line: `{"t":1798270000000,"cmd":"mvn","rawBytes":52000,"outB
 | `javaVersion` | `{ pom, gradle, out }` | `versionIn(pom, gradle)` equals `out` |
 | `filters` | `{ name, filter, args, raw, text, truncated }` | `FILTERS[filter](raw.join('\n'), args)` returns this `text` (joined with `\n`) and `truncated`. Ignore the other fields |
 | `plan` | `{ name, args, scripts?, out }` | `plan(name, args, stubTools)` has the values in `out`. Missing `live` counts as `false`, missing `env` as `{}` |
+| `mask` | `{ in, out }` | `mask(in)` equals `out`, with a masker whose environment is `{ DB_PASSWORD: 'Zx9!demoPass' }` |
 | `hook` | `{ name, in, deny, out, logs }` | `handleHook(in, { deny, disabled: false, log })` deep-equals `out`, and `log` was called `logs` times |
 
 `stubTools` for the `plan` section, **copy exactly** into the test:
@@ -1682,6 +2021,12 @@ const stubTools = (scripts = {}) => ({
 
 **Validates: Requirements 3.3, 3.5, 3.6**
 
+### Property 6: Masking is stable
+
+*For any* item of the Vectors section `mask`, masking the result again changes nothing.
+
+**Validates: Requirements 14.1**
+
 ## Error Handling
 
 | Situation | Result |
@@ -1693,6 +2038,7 @@ const stubTools = (scripts = {}) => ({
 | Tool ended by a signal | exit code 1 |
 | Output cannot be saved | last line `[ktk: full output could not be saved]`, exit code of the tool |
 | Statistics cannot be written | ignored |
+| `masking.json` is invalid or unreadable | stderr message, exit code 1, tool not started |
 | Any error in `ktk hook` | no output, exit code 0 |
 
 ## Testing Strategy

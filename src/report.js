@@ -3,11 +3,14 @@ const path = require('path');
 const { loadConfig, which, gitRoot, isFile } = require('./context');
 const { findMaven, findJdks, requiredJava } = require('./java');
 const { readStats } = require('./store');
+const { createMasker } = require('./mask');
 
 function doctorLines(ctx) {
   const cfg = loadConfig(ctx);
   let maven;
   try { const m = findMaven(ctx, cfg); maven = m && `${m.exe} (${m.source})`; } catch (e) { maven = `ERROR ${e.message}`; }
+  let masking;
+  try { masking = `on, ${createMasker(ctx).ruleCount} company rules`; } catch (e) { masking = `ERROR ${e.message}`; }
   const jdks = Object.entries(findJdks(ctx, cfg)).map(([v, h]) => `${v}=${h}`).join('; ');
   const hookIn = (root) => { const file = path.join(root, '.kiro', 'hooks', 'ktk.json'); return isFile(file) && file; };
   const rows = [
@@ -17,6 +20,7 @@ function doctorLines(ctx) {
     ['JAVA_HOME', ctx.env.JAVA_HOME], ['jdks', jdks], ['project java', cfg.java || requiredJava(ctx.cwd)],
     ['hook (project)', hookIn(ctx.cwd)],
     ['hook (global)', hookIn(ctx.home)],
+    ['masking', masking],
     ['ktk on PATH', which(ctx, 'ktk')],
   ];
   return rows.map(([k, v]) => `${k.padEnd(15)} ${v || 'NOT FOUND'}`);

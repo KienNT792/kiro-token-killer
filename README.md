@@ -6,6 +6,7 @@
 
 - No dependencies, no PowerShell. No network calls, except `ktk update`, which uses `git fetch`.
 - Failures, compile errors and totals are kept. Download lines, progress and passed tests are removed.
+- Passwords, phone numbers, addresses and other sensitive data are masked before Kiro reads the output.
 - Commands that change a repository, publish or start a server are left unchanged.
 
 This is an independent project. It is not affiliated with or endorsed by Kiro or Amazon. The idea is inspired by [RTK](https://github.com/rtk-ai/rtk).
@@ -58,7 +59,7 @@ The generated hook contains your local install path, so do not commit a project'
 | Command | Purpose |
 |---|---|
 | `ktk <tool> [args]` | Run a tool and shorten its output |
-| `ktk raw <command> [args]` | Run a command without filtering |
+| `ktk raw <command> [args]` | Run a command without filtering. Sensitive data is still masked |
 | `ktk show <id> [<from>-<to>]` | Show hidden lines of an earlier output |
 | `ktk show <id> raw [<from>-<to>]` | Show the unfiltered output |
 | `ktk rewrite "<command>"` | Show what the hook would run |
@@ -159,11 +160,49 @@ Saved outputs are temporary:
 
 This applies to shell commands only. Results of Kiro's built-in search tools do not pass through `ktk`.
 
+## Masking of sensitive data
+
+`ktk` replaces sensitive values before it prints or saves anything, and tells the agent with one line:
+
+```text
+DB_PASSWORD=[MASKED:password]
+customer phone=[MASKED:phone]
+[ktk: masked password x1, phone x1]
+```
+
+| Type | What is masked |
+|---|---|
+| `password` | passwords, passphrases, PIN and OTP numbers, passwords in URLs and connection strings |
+| `secret` | secrets, tokens, API keys, private keys, JWT, cookies, `Authorization` headers |
+| `phone`, `email` | named fields, Vietnamese mobile numbers and email addresses anywhere |
+| `address`, `name`, `birthday` | named fields such as `address`, `fullName`, `dob`, and Vietnamese addresses with at least two parts such as `phường ..., quận ...` |
+| `id`, `account` | named fields such as `cccd`, `taxCode`, `accountNumber`, and valid card numbers anywhere |
+
+Values of sensitive environment variables, and of such entries in the `.env*` files of the current folder, are masked wherever they appear. Masking cannot be turned off, not even with `ktk raw` or `KTK_DISABLED=1`.
+
+Add company rules in `%USERPROFILE%\.ktk\masking.json`. Keep this file out of public repositories:
+
+```json
+{
+  "keys": { "account": ["custody code"] },
+  "patterns": [{ "type": "employee", "regex": "EMP\\d{5}" }]
+}
+```
+
+`custody code` also matches `custodyCode` and `CUSTODY_CODE`. If the file is invalid, `ktk` runs no command. `ktk doctor` shows the state.
+
+Limits:
+
+- Only output that passes through `ktk` is masked. Kiro's own file and search tools, MCP servers, your prompts, and commands that are not rewritten (`set`, `curl`, `mvn spring-boot:run`, commands with other pipes) are not covered. Add `.env*`, `*.pem` and `*.key` to `.kiroignore`.
+- A name, address or landline number in free text without a field name is not recognized, and neither is a value in a table column, for example `| password | abc |`. This is not a replacement for a data loss prevention system.
+- Some harmless values with a sensitive name are masked, too, for example a parser variable `lastToken = "?x"`.
+- `ktk raw` prints complete lines, so a prompt without a line break is not visible.
+
 ## Troubleshooting
 
 - The hook does nothing: look at `%USERPROFILE%\.ktk\hook-debug.log`. Set `KTK_DEBUG=1` to log complete payloads.
 - Turn everything off: set `KTK_DISABLED=1`.
-- Logs in `%USERPROFILE%\.ktk` can contain confidential build output. Do not share them.
+- Logs in `%USERPROFILE%\.ktk` can still contain confidential build output, although sensitive data is masked. Do not share them.
 
 ## Update
 

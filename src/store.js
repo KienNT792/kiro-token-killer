@@ -21,8 +21,9 @@ const MAX_AGE = 24 * 60 * 60 * 1000;
 const MAX_OUTPUTS = 50;
 const MAX_BYTES = 50 * MIB;
 
+// The "m" in the name marks masked content. Unmasked files of earlier versions do not match and are deleted.
 const logDir = (ctx) => path.join(ctx.dataDir, 'logs');
-const OUTPUT_NAME = /^((\d+)-([a-z][a-z0-9]{3})-([0-9a-f]{12}))\.(raw|txt|tree)$/;
+const OUTPUT_NAME = /^((\d+)-([a-z][a-z0-9]{3})-(m[0-9a-f]{12}))\.(raw|txt|tree)$/;
 
 // Saved outputs, newest first: { base, time, id, hash, files: [names] }
 function listOutputs(ctx) {
@@ -68,7 +69,7 @@ function saveOutput(ctx, { lines, isTree, raw }) {
   try {
     fs.mkdirSync(logDir(ctx), { recursive: true });
     const text = lines && lines.join('\n');
-    const hash = crypto.createHash('sha256').update(JSON.stringify([text, Boolean(isTree)])).update(raw || '').digest('hex').slice(0, 12);
+    const hash = `m${crypto.createHash('sha256').update(JSON.stringify([text, Boolean(isTree)])).update(raw || '').digest('hex').slice(0, 12)}`;
     const outputs = listOutputs(ctx);
     const same = outputs.find((o) => o.hash === hash);
     const id = same ? same.id : newId(new Set(outputs.map((o) => o.id)));

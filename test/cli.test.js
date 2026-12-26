@@ -115,3 +115,45 @@ test('exit codes and rewrite', () => {
   assert.strictEqual(ktk(['rewrite', 'mvn test']).stdout, 'ktk mvn test\n');
   assert.strictEqual(ktk(['rewrite', 'dir']).stdout, '(unchanged)\n');
 });
+
+test('sensitive data never reaches the output or the disk', () => {
+  const dir = tmp();
+  const data = tmp();
+  const run = (args, env = {}, input = '') => spawnSync(process.execPath, [BIN, ...args], { cwd: dir, input, encoding: 'utf8', env: { ...process.env, KTK_HOME: data, ...env } });
+  fs.writeFileSync(path.join(dir, '.env'), 'DB_PASSWORD=Zx9!demoPass\nPORT=8080\n');
+  const env = run(['cat', '.env']);
+  assert.strictEqual(env.stdout, 'DB_PASSWORD=[MASKED:password]\nPORT=8080\n[ktk: masked password x1]\n');
+  fs.writeFileSync(path.join(dir, 'big.log'), Array.from({ length: 500 }, (_, i) => `row ${i} Zx9!demoPass`).join('\n'));
+  run(['cat', 'big.log']);
+  run(['hook'], { KTK_DEBUG: '1' }, '{"tool_input":{"command":"mvn test -Dpw=Zx9!demoPass"}}');
+  assert.match(fs.readFileSync(path.join(data, 'hook-debug.log'), 'utf8'), /MASKED:password/);
+  const files = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(path.join(d, e.name)) : [path.join(d, e.name)]));
+  for (const f of files(data)) assert.ok(!fs.readFileSync(f, 'utf8').includes('demoPass'), f);
+  fs.writeFileSync(path.join(data, 'masking.json'), '{bad');
+  const bad = run(['cat', '.env']);
+  assert.strictEqual(bad.status, 1);
+  assert.strictEqual(bad.stdout, '');
+  assert.match(bad.stderr, /masking\.json/);
+});
+
+test('batch output, saved logs, ktk raw and git diff are masked', windows, () => {
+  const dir = tmp();
+  const data = tmp();
+  const run = (args) => spawnSync(process.execPath, [BIN, ...args], { cwd: dir, encoding: 'utf8', env: { ...process.env, KTK_HOME: data } });
+  fs.writeFileSync(path.join(dir, 'gradlew.bat'), ['@echo off', 'echo ^> Task :compileJava', 'echo error: password=demo-7 phone=0901234567', 'exit /b 3'].join('\r\n'));
+  const built = run(['gradle', 'test']);
+  assert.strictEqual(built.status, 3, built.stderr);
+  assert.match(built.stdout, /password=\[MASKED:password\] phone=\[MASKED:phone\]/);
+  assert.match(built.stdout, /\[ktk: masked password x1, phone x1\]\s*$/);
+  const logs = path.join(data, 'logs');
+  for (const f of fs.existsSync(logs) ? fs.readdirSync(logs) : []) assert.ok(!fs.readFileSync(path.join(logs, f), 'utf8').includes('demo-7'));
+  const raw = run(['raw', 'node', '-e', "console.log('password=demo-7');console.error('phone=0901234567');process.exit(3)"]);
+  assert.strictEqual(raw.status, 3, raw.stderr);
+  assert.match(raw.stdout, /password=\[MASKED:password\]/);
+  assert.match(raw.stderr, /phone=\[MASKED:phone\]/);
+  const git = (...a) => spawnSync('git', a, { cwd: dir });
+  git('init', '-q');
+  fs.writeFileSync(path.join(dir, 'application.yml'), 'password: demo-7\n');
+  git('add', '-A');
+  assert.match(run(['git', 'diff', '--cached']).stdout, /\+password: \[MASKED:password\]/);
+});

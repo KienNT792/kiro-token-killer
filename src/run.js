@@ -5,6 +5,7 @@ const { launch, Collector } = require('./spawn');
 const { loadConfig, which } = require('./context');
 const { createTools } = require('./tools');
 const { plan } = require('./plan');
+const { createMasker, LineMasker, notice, withNotice } = require('./mask');
 const { saveOutput, readOutput, pruneOutputs, recordStats } = require('./store');
 const native = require('./native');
 
@@ -35,41 +36,51 @@ function compose(raw, code, filterName, args, save) {
   return `${res.text}\n${hint(save(res.truncated ? res.full : null, res.isTree, noiseRemoved), res, noiseRemoved)}`;
 }
 
-// Resolves to { code, buffer }. Never rejects.
-function execute(spec, ctx) {
+// Resolves to { code, buffer }. Never rejects. In live mode the output is masked and printed line by line.
+function execute(spec, ctx, masker) {
   return new Promise((resolve) => {
     const collector = new Collector();
+    const counts = new Map();
+    const live = spec.live ? [process.stdout, process.stderr].map((s) => new LineMasker(masker, (t) => s.write(t), counts)) : [];
     const child = launch(spec.exe, spec.args, {
       cwd: ctx.cwd,
       env: { ...ctx.env, ...spec.env },
-      stdio: spec.live ? 'inherit' : ['ignore', 'pipe', 'pipe'],
+      stdio: [spec.live ? 'inherit' : 'ignore', 'pipe', 'pipe'],
     });
     let done = false;
-    const end = (code) => { if (!done) { done = true; resolve({ code, buffer: collector.toBuffer() }); } };
-    if (!spec.live) {
-      child.stdout.on('data', (d) => collector.add(d));
-      child.stderr.on('data', (d) => collector.add(d));
-    }
-    child.on('error', (e) => { process.stderr.write(`ktk: ${e.message}\n`); end(127); });
+    const end = (code) => {
+      if (done) return;
+      done = true;
+      for (const l of live) l.end();
+      if (notice(counts)) process.stdout.write(`${notice(counts)}\n`);
+      resolve({ code, buffer: collector.toBuffer() });
+    };
+    child.stdout.on('data', (d) => (live[0] || collector).add(d));
+    child.stderr.on('data', (d) => (live[1] || collector).add(d));
+    child.on('error', (e) => { process.stderr.write(`ktk: ${masker.mask(e.message)}\n`); end(127); });
     child.on('close', (code) => end(code === null ? 1 : code));
   });
 }
 
 async function run(name, args, ctx) {
   pruneOutputs(ctx); // also when this command saves nothing
+  const masker = createMasker(ctx); // throws before anything runs when the rules are invalid
   if (['tree', 'dir', 'cat'].includes(name)) {
-    const res = native[name](ctx.cwd, args);
-    let { text } = res;
-    if (res.truncated) text += `\n${hint(saveOutput(ctx, { lines: res.full, isTree: true, raw: null }), res, false)}`;
+    const res = native[name](ctx.cwd, args, masker.mask);
+    let text = masker.mask(res.text);
+    if (res.truncated) text += `\n${hint(saveOutput(ctx, { lines: res.full.map(masker.mask), isTree: true, raw: null }), res, false)}`;
+    text = withNotice(text);
     if (text) process.stdout.write(`${text}\n`);
     recordStats(ctx, { t: Date.now(), cmd: name, rawBytes: res.rawBytes, outBytes: Buffer.byteLength(text) });
     return res.code;
   }
   const spec = plan(name, args, createTools(ctx, loadConfig(ctx)));
   if (ctx.env.KTK_DISABLED === '1') spec.live = true;
-  const { code, buffer } = await execute(spec, ctx);
+  const { code, buffer } = await execute(spec, ctx, masker);
   if (spec.live) return code;
-  const text = compose(buffer.toString('utf8'), code, spec.filter, spec.args, (lines, isTree, wantsRaw) => saveOutput(ctx, { lines, isTree, raw: wantsRaw ? buffer : null }));
+  // Masked before filtering and saving, so that no later step sees the original values.
+  const output = masker.mask(clean(buffer.toString('utf8')));
+  const text = withNotice(compose(output, code, spec.filter, spec.args, (lines, isTree, wantsRaw) => saveOutput(ctx, { lines, isTree, raw: wantsRaw ? Buffer.from(output) : null })));
   if (text) process.stdout.write(`${text}\n`);
   recordStats(ctx, { t: Date.now(), cmd: name, rawBytes: buffer.length, outBytes: Buffer.byteLength(text) });
   return code;
@@ -79,7 +90,7 @@ async function raw(args, ctx) {
   if (args.length === 0) throw new Error('usage: ktk raw <command> [args]');
   const exe = which(ctx, args[0]);
   if (!exe) throw new Error(`${args[0]} not found on PATH`);
-  return (await execute({ exe, args: args.slice(1), live: true }, ctx)).code;
+  return (await execute({ exe, args: args.slice(1), live: true }, ctx, createMasker(ctx))).code;
 }
 // "ktk show <id> [raw] [<from>-<to>]": prints a range of a saved output.
 function show(args, ctx) {
@@ -104,6 +115,7 @@ function show(args, ctx) {
     }
     text = [...parents, text].join('\n');
   }
+  text = withNotice(text);
   process.stdout.write(`${text}\n`);
   // Counted as cost, so that "ktk gain" stays honest.
   recordStats(ctx, { t: Date.now(), cmd: 'show', rawBytes: 0, outBytes: Buffer.byteLength(text) });

@@ -25,6 +25,11 @@ update options: --check (only show what is new), --refresh (only refresh every s
 tools: git mvn gradle npm ng jest vitest tsc eslint prettier pytest mypy ruff pip ls tree dir cat find grep findstr rg
 `;
 
+// Error messages and debug logs can contain command arguments. Without valid rules nothing of them is shown.
+function safe(ctx, text) {
+  try { return require('./mask').createMasker(ctx).mask(text); } catch { return '(hidden, because masking.json is invalid; run "ktk doctor")'; }
+}
+
 const readStdin = () => new Promise((resolve) => {
   const chunks = [];
   process.stdin.on('data', (d) => chunks.push(d));
@@ -80,7 +85,7 @@ async function hook(args, ctx) {
     const { handleHook } = require('./hook');
     const { debugLog } = require('./store');
     const input = await readStdin();
-    if (ctx.env.KTK_DEBUG === '1') debugLog(ctx, input);
+    if (ctx.env.KTK_DEBUG === '1') debugLog(ctx, safe(ctx, input));
     const res = handleHook(input, { deny: args.includes('--deny'), disabled: ctx.env.KTK_DISABLED === '1', log: (t) => debugLog(ctx, t) });
     process.stdout.write(res.stdout);
     process.stderr.write(res.stderr);
@@ -107,7 +112,7 @@ async function main(argv, ctx = createContext()) {
       default: return await require('./run').run(cmd, args, ctx);
     }
   } catch (e) {
-    process.stderr.write(`ktk: ${e.message}\n`);
+    process.stderr.write(`ktk: ${/masking\.json/.test(e.message) ? e.message : safe(ctx, e.message)}\n`);
     return 1;
   }
 }

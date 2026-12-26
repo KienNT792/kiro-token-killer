@@ -15,6 +15,7 @@ inclusion: always
 - Angular tests: run \`ktk ng test --watch=false\`.
 - Never add a pipe or a redirect to these commands. ktk already shortens the output.
 - Hidden parts are marked with line numbers. Run the \`ktk show <id> <from>-<to>\` command from the last line only when the shown lines are not enough. Never run the original command again for that.
+- \`[MASKED:<type>]\` replaces sensitive data such as passwords, phone numbers and addresses. Never write this text into a file, never guess the value, and never try to read it in another way. When you edit a line that contains it, keep the original value and change only the other parts.
 - For unfiltered output run \`ktk raw <command>\`.
 `;
 
@@ -38,7 +39,7 @@ const FILES = [
   { rel: path.join('hooks', 'ktk.json'), marker: '"ktk-rewrite"', content: (script, deny) => `${JSON.stringify(hookConfig(script, deny), null, 2)}\n` },
   { rel: path.join('steering', 'ktk.md'), marker: '# Kiro Token Killer (ktk)', content: () => STEERING },
 ];
-const DATA_FILES = ['config.json', 'stats.jsonl', 'hook-debug.log', 'projects.json'];
+const DATA_FILES = ['config.json', 'stats.jsonl', 'hook-debug.log', 'projects.json', 'masking.json'];
 
 const read = (file) => { try { return fs.readFileSync(file, 'utf8'); } catch { return null; } };
 const removeIfEmpty = (dir) => { try { fs.rmdirSync(dir); } catch { /* missing or not empty */ } };

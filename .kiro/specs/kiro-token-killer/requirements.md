@@ -24,6 +24,7 @@ These decisions are final. Do not ask about them and do not replace them.
 | D10 | Timeout | None. `ktk` waits until the command ends |
 | D11 | stdout and stderr | Merged in arrival order and printed to stdout |
 | D12 | Unknown situation in the hook | Leave the command unchanged |
+| D13 | Masking | Always on. The whole value is replaced by `[MASKED:<type>]`. There is no switch to turn it off |
 
 ### Out of Scope
 
@@ -37,9 +38,10 @@ Kiro CLI, Claude Code, Git Bash syntax, macOS, Linux, pnpm, yarn, docker, kubect
 - **Runner**: The part of KTK that starts a tool and prints the shortened output.
 - **Filter**: A function that turns raw output into shortened output.
 - **Tool**: One of `git`, `mvn`, `gradle`, `npm`, `ng`, `jest`, `vitest`, `tsc`, `eslint`, `prettier`, `pytest`, `mypy`, `ruff`, `pip`, `ls`, `tree`, `dir`, `cat`, `find`, `grep`, `findstr`, `rg`.
-- **Live mode**: The tool writes directly to the terminal. KTK does not capture or filter the output.
+- **Live mode**: KTK prints the output line by line while the tool runs. It masks sensitive data and does not filter or save the output.
 - **Truncated**: Useful lines or characters were removed because of a size limit. Removing known noise is not truncation.
 - **Saved output**: The filtered lines, the unfiltered output, or both, of one command, stored under an id of four characters.
+- **Sensitive data**: Passwords, secrets, tokens, keys, phone numbers, email addresses, postal addresses, names of persons, identity numbers, account and card numbers, and birthdays.
 - **Vectors**: The file `test/vectors.json` with inputs and exact expected results.
 
 ## Requirements
@@ -234,3 +236,20 @@ Kiro CLI, Claude Code, Git Bash syntax, macOS, Linux, pnpm, yarn, docker, kubect
 4. IF KTK was not installed from a git clone, THEN THE KTK SHALL print how to update by hand and exit with code 1.
 5. WHERE `--refresh` is set, THE KTK SHALL only rewrite the files of existing setups with the current content and keep the `--deny` option of each setup.
 6. THE KTK SHALL NOT check for updates unless the user runs `ktk update`.
+
+### Requirement 14: Mask sensitive data
+
+**User Story:** As a developer in a company with data protection rules, I want sensitive data to be hidden before the agent reads it, so that it does not leave my laptop through the agent.
+
+#### Acceptance Criteria
+
+1. THE Runner SHALL replace Sensitive data in the output of every Tool and of `ktk raw` with `[MASKED:<type>]` before printing it, with exactly the results listed in the `mask` section of the Vectors.
+2. THE Runner SHALL mask before it filters, so that no Saved output contains the original value.
+3. WHEN the printed text contains masked values, THE Runner SHALL end the output with one line such as `[ktk: masked password x2, phone x1]`.
+4. THE Runner SHALL mask the values of environment variables with a sensitive name, and of such entries in the `.env` files of the current folder, wherever these values appear.
+5. WHERE `masking.json` exists in the user data folder, THE Runner SHALL add its names and patterns to the built-in rules.
+6. IF `masking.json` is invalid, THEN THE Runner SHALL print an error, return exit code 1 and not start the Tool.
+7. THE KTK SHALL mask Sensitive data in `hook-debug.log` and in its error messages.
+8. THE Hook SHALL pass the command to Kiro without masking, because a masked command would not work.
+9. THE KTK SHALL delete Saved outputs that an earlier version stored without masking.
+10. THE steering file SHALL tell the agent never to write `[MASKED:<type>]` into a file.

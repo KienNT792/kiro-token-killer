@@ -64,7 +64,7 @@ Rules for every task:
     - Test: when `dataDir` is the path of an existing file, `saveOutput` returns `null` and `recordStats` does not throw
     - Test: `readStats` returns recorded entries and skips a line with the text `{bad`
     - **Done when:** `node --test test/store.test.js`
-    - _Requirements: 5.4, 5.6, 5.12, 5.13, 12.2, 12.6_
+    - _Requirements: 5.4, 5.6, 5.12, 5.13, 12.2, 12.6, 14.9_
   - [x] 2.6 Implement `src/setup.js`
     - **Files:** `src/setup.js`, `test/setup.test.js`
     - Follow the design. Copy the steering text and the marked code exactly
@@ -77,7 +77,7 @@ Rules for every task:
     - Test `refresh`: after a global install with `deny` and a project install, `refresh` with the script path `D:\\new\\bin\\ktk.js` writes the new path to both hook files and keeps `--deny` only in the global one. Without any setup it logs a line that starts with `no Kiro setup found`
     - Test that a `projects.json` with the text `{bad` is ignored
     - **Done when:** `node --test test/setup.test.js`
-    - _Requirements: 11.1, 11.2, 11.3, 11.4, 11.6, 11.7, 11.8, 11.9, 11.10, 13.5_
+    - _Requirements: 11.1, 11.2, 11.3, 11.4, 11.6, 11.7, 11.8, 11.9, 11.10, 13.5, 14.10_
   - [x] 2.7 Implement `src/update.js`
     - **Files:** `src/update.js`, `test/update.test.js`
     - Copy the code exactly and export `updateClone`
@@ -86,6 +86,18 @@ Rules for every task:
     - Test errors: a changed `package.json` gives `local changes`, a local commit gives `local commits`, `engines.node` `>=99` gives `needs Node.js 99`, a folder without `.git` gives `not a git clone`, a deleted origin gives `git fetch failed`. The clone is unchanged each time
     - **Done when:** `node --test test/update.test.js`
     - _Requirements: 13.1, 13.2, 13.3, 13.4_
+  - [x] 2.8 Implement `src/mask.js`
+    - **Files:** `src/mask.js`, `test/mask.test.js`
+    - Copy the file exactly
+    - In the tests, a context is `{ env, cwd, dataDir }` with two new temp folders
+    - Test every item of the Vectors section `mask`. Test that masking each result again changes nothing
+    - Test a file `.env.local` with `export API_KEY="k-77-demo"` and `MODE=production`: `call k-77-demo in production` gives `call [MASKED:secret] in production`
+    - Test `withNotice`: two masked passwords and one phone number add the line `[ktk: masked phone x1, password x2]`. A text without masked values is unchanged
+    - Test `masking.json` with `{"keys":{"internal":["ref code"]},"patterns":[{"type":"employee","regex":"EMP\\d{5}"}]}`: both rules work together with the built-in ones
+    - Test that `createMasker` throws an error that contains `masking.json` for `{bad`, for a `keys` value that is not a list, and for a pattern that is invalid, matches empty text, or has no `regex` or `type`
+    - Test `LineMasker` with single bytes as chunks: a private key over several lines becomes one line `[MASKED:secret]`
+    - **Done when:** `node --test test/mask.test.js`
+    - _Requirements: 14.1, 14.3, 14.4, 14.5, 14.6_
 
 - [x] 3. Build the modules that use the first group
   - [x] 3.1 Implement `src/paths.js` and `src/filters.js`
@@ -152,7 +164,7 @@ Rules for every task:
   - [x] 5.3 Implement `src/report.js`
     - **Files:** `src/report.js`, `test/report.test.js`
     - Follow the tables in the design
-    - Test `doctorLines` with an empty environment: 15 lines, the line for `git` ends with `NOT FOUND`
+    - Test `doctorLines` with an empty environment: 16 lines, the line for `git` ends with `NOT FOUND`
     - Test `gainLines`: without data `['no data yet']`. With `mvn` 4000 raw and 400 out bytes, and `git` 400 raw and 400 out bytes: 4 rows, order header, `git`, `mvn`, `TOTAL`. The `mvn` row ends with `90%`, the `TOTAL` row ends with `82%`
     - **Done when:** `node --test test/report.test.js`
     - _Requirements: 12.1, 12.3, 12.4_
@@ -185,9 +197,11 @@ Rules for every task:
     - Test `install -g kiro`, `install kiro`, `uninstall -g kiro` and `uninstall --all` in this order: exit code 0 each time, and the hook files exist or are gone as expected
     - Test `update --refresh`: after `install -g kiro`, replace `bin/ktk.js` with `old/ktk.js` in the hook file. The command restores the file, exit code 0
     - Test exit code 1 for `update --x`, `update --check --refresh`, `nope`, `init --x`, `install`, `install cursor`, `uninstall` and `uninstall --all kiro`. Test exit code 0 for `doctor`, `gain`, `--help` and `--version`
+    - Test masking: `cat .env` with `DB_PASSWORD=Zx9!demoPass` prints `DB_PASSWORD=[MASKED:password]` and ends with `[ktk: masked password x1]`. After `cat` of a 500 line file with that value and `hook` with `KTK_DEBUG` set to `1` and that value in the command, no file in the user data folder contains `demoPass`. With `{bad` in `masking.json`, `cat .env` gives exit code 1 and empty stdout
+    - Test masking of a batch file that prints `error: password=demo-7 phone=0901234567` and exits with 3, of `raw node -e ...` that prints a password to stdout and a phone number to stderr, and of `git diff --cached`
     - Test `rewrite "mvn test"` prints `ktk mvn test`, and `rewrite dir` prints `(unchanged)`
     - **Done when:** `node --test test/cli.test.js`
-    - _Requirements: 3.6, 3.7, 4.1, 5.9, 5.10, 5.11, 4.3, 4.5, 5.1, 10.5, 11.5, 12.1, 12.5, 13.5, 13.6_
+    - _Requirements: 3.6, 3.7, 4.1, 5.9, 5.10, 5.11, 4.3, 4.5, 5.1, 10.5, 11.5, 12.1, 12.5, 13.5, 13.6, 14.2, 14.7, 14.8_
   - [x] 6.3 Write the property tests
     - **Files:** `test/properties.test.js`
     - Use the generator from the Testing Strategy. Write one `test(...)` per property
@@ -207,7 +221,7 @@ Rules for every task:
     - Set up Kiro: select Command Prompt as default terminal profile in Kiro, run `ktk install -g kiro` for all projects or `ktk install kiro` in one project, start a new Kiro session. Kiro IDE older than 1.4.236: add `--deny`
     - Configuration: both JSON examples from the design section Data Models
     - Supported commands: one row per key of `ELIGIBLE` in `src/rewrite.js`
-    - Troubleshooting: `hook-debug.log`, `KTK_DEBUG=1`, `KTK_DISABLED=1`, and a warning that logs in `%USERPROFILE%\.ktk` can contain confidential build output
+    - Troubleshooting: `hook-debug.log`, `KTK_DEBUG=1`, `KTK_DISABLED=1`, and a warning that logs in `%USERPROFILE%\.ktk` can still contain confidential build output, although sensitive data is masked
     - Update: `ktk update --check`, `ktk update`, and `ktk update --refresh` for installations without a git clone
     - Uninstall: `ktk uninstall --all`, then `npm uninstall -g kiro-token-killer`
     - **Done when:** `node -e "const t=require('fs').readFileSync('README.md','utf8');for(const s of ['ktk install -g kiro','ktk uninstall --all','ktk doctor','KTK_DEBUG','npm uninstall -g kiro-token-killer'])if(!t.includes(s))process.exit(1)"`
@@ -223,11 +237,11 @@ Rules for every task:
 
 ```mermaid
 flowchart TD
-  T11[1.1] --> T21[2.1] & T22[2.2] & T23[2.3] & T24[2.4] & T25[2.5] & T26[2.6] & T27[2.7]
+  T11[1.1] --> T21[2.1] & T22[2.2] & T23[2.3] & T24[2.4] & T25[2.5] & T26[2.6] & T27[2.7] & T28[2.8]
   T21 --> T31[3.1]
   T24 --> T32[3.2]
   T22 --> T33[3.3] & T34[3.4]
-  T31 & T32 & T33 & T34 & T23 & T25 & T26 & T27 --> T4[4]
+  T31 & T32 & T33 & T34 & T23 & T25 & T26 & T27 & T28 --> T4[4]
   T4 --> T51[5.1] & T52[5.2] & T53[5.3]
   T51 & T52 & T53 --> T61[6.1] --> T62[6.2] & T63[6.3]
   T62 & T63 --> T71[7.1] --> T8[8]
@@ -237,7 +251,7 @@ flowchart TD
 {
   "waves": [
     { "id": 0, "tasks": ["1.1"] },
-    { "id": 1, "tasks": ["2.1", "2.2", "2.3", "2.4", "2.5", "2.6", "2.7"] },
+    { "id": 1, "tasks": ["2.1", "2.2", "2.3", "2.4", "2.5", "2.6", "2.7", "2.8"] },
     { "id": 2, "tasks": ["3.1", "3.2", "3.3", "3.4"] },
     { "id": 3, "tasks": ["4"] },
     { "id": 4, "tasks": ["5.1", "5.2", "5.3"] },

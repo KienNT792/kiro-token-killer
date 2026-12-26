@@ -19,7 +19,7 @@ const ctx = createContext({ env: {}, home: tmp(), cwd: tmp() });
 
 test('doctor reports missing items', () => {
   const lines = doctorLines(ctx);
-  assert.strictEqual(lines.length, 15);
+  assert.strictEqual(lines.length, 16);
   assert.match(lines[1], /^git .*NOT FOUND$/);
 });
 
