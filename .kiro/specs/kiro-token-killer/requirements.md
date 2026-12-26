@@ -2,6 +2,8 @@
 
 ## Introduction
 
+Version of this specification: 1.0.0-rc.1.
+
 Kiro Token Killer (`ktk`) is a command line tool for Windows. It runs a developer command, shortens the output before Kiro reads it, keeps the exit code, and saves the full output when information was removed. A Kiro `PreToolUse` hook changes supported commands to their `ktk` form, for example `mvn test` becomes `ktk mvn test`.
 
 Target environment: Windows 11, Kiro IDE 1.4.236 or later, terminal profile Command Prompt (`cmd.exe`), Node.js 18 or later. PowerShell is blocked by company policy.
@@ -25,7 +27,7 @@ These decisions are final. Do not ask about them and do not replace them.
 | D11 | stdout and stderr | Merged in arrival order and printed to stdout |
 | D12 | Unknown situation in the hook | Leave the command unchanged |
 | D13 | Masking | Always on. The whole value is replaced by `[MASKED:<type>]`. There is no switch to turn it off |
-| D14 | Shortening | Only noise is removed. Source code and search results are only divided into pages. Short output stays unchanged |
+| D14 | Shortening | Only noise is removed. Source code and search results are divided into pages, with the exceptions in Requirement 9. Short output stays unchanged |
 
 ### Out of Scope
 

@@ -1,13 +1,15 @@
 # Kiro Token Killer (`ktk`)
 
+> **Release candidate 1.0.0-rc.1.** Tested on Windows with five public projects. Not confirmed yet: the hook in a real Kiro IDE, and lower credits. How to test it, and how to go back: [docs/release-candidate.md](docs/release-candidate.md). Changes: [CHANGELOG.md](CHANGELOG.md).
+
 ## What it does
 
 `ktk` runs a developer command on Windows, shortens its output before Kiro reads it, keeps the exit code, and saves the full output when information was removed. A Kiro `PreToolUse` hook turns `mvn test` into `ktk mvn test` automatically.
 
 - No dependencies, no PowerShell. No network calls, except `ktk update`, which uses `git fetch`.
 - Failures, compile errors and totals are kept. Download lines, progress and passed tests are removed.
-- Source code (`git diff`, `git show`, `cat`) and search results are never shortened, only divided into pages.
-- Output below 1500 characters, and output that would become less than 20 percent shorter, is printed as it is.
+- Source code (`git diff`, `git show`, `git blame`, `cat`) and search results are divided into pages instead of shortened. Exceptions: changes in lock files are reduced to 10 lines, single lines are cut at 2000 characters (searches: 500), and matches in build and dependency folders are skipped and counted.
+- Output below 1500 characters, and output that would become less than 20 percent shorter, is printed as it is. `git status` without options and `git log` without a format are the exception: they use a short form.
 - Passwords, phone numbers, addresses and other sensitive data are masked before Kiro reads the output.
 - Commands that change a repository, publish or start a server are left unchanged.
 
@@ -22,10 +24,14 @@ This is an independent project. It is not affiliated with or endorsed by Kiro or
 ## Install
 
 ```bat
-cd C:\tools\kiro-token-killer
+cd C:\tools
+git clone https://github.com/KienNT792/kiro-token-killer
+cd kiro-token-killer
 npm install -g .
 ktk doctor
 ```
+
+Keep the folder: the installed command and the Kiro hook use it, and `ktk update` updates it.
 
 ## Set up Kiro
 
@@ -69,7 +75,7 @@ The generated hook contains your local install path, so do not commit a project'
 | `ktk uninstall [-g] kiro [--dry-run]` | Remove that setup |
 | `ktk uninstall --all [--dry-run]` | Remove every setup and all `ktk` data |
 | `ktk update [--check \| --refresh]` | Get the newest version and refresh every setup |
-| `ktk doctor` | Show detected tools |
+| `ktk doctor` | Show detected tools, the mode, the masking state and the hooks |
 | `ktk gain` | Show estimated savings (bytes divided by 4). This is not a saving of costs, see [Does it save credits?](#does-it-save-credits) |
 | `ktk gain --recovery` | Show how often output had to be fetched again |
 
@@ -220,7 +226,8 @@ The folder [`bench`](bench/README.md) contains an offline benchmark on five publ
 ## Troubleshooting
 
 - The hook does nothing: look at `%USERPROFILE%\.ktk\hook-debug.log`. Set `KTK_DEBUG=1` to log complete payloads.
-- Turn everything off: set `KTK_DISABLED=1`.
+- Only stop shortening: set `"mode": "mask-only"` in `config.json`.
+- Turn the hook off: set `KTK_DISABLED=1` and restart Kiro. Tools started with `ktk`, such as `ktk mvn`, then print their complete output, still masked.
 - Logs in `%USERPROFILE%\.ktk` can still contain confidential build output, although sensitive data is masked. Do not share them.
 
 ## Update
@@ -236,6 +243,8 @@ Without a git clone, download the new version, run `npm install -g .` in its fol
 
 Start a new Kiro session after an update. `ktk` never checks for updates by itself.
 
+`ktk update` follows the branch `main`, so it also installs release candidates. To go back to an earlier version, see [Going back](docs/release-candidate.md#going-back).
+
 ## Uninstall
 
 Remove everything:
@@ -249,4 +258,4 @@ Run the commands in this order. `ktk uninstall --all` removes the global setup, 
 
 ## Development
 
-`npm test` runs all tests. The specification is in `.kiro/specs/kiro-token-killer`.
+`npm test` runs all tests. The specification is in `.kiro/specs/kiro-token-killer`. Pushing to a branch `release/**` runs the unit tests, and the offline benchmark when `src` or `bench` changed, on Windows.

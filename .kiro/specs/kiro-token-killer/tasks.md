@@ -222,10 +222,12 @@ Rules for every task:
 - [x] 7. Write the user documentation
   - [x] 7.1 Create `README.md`
     - **Files:** `README.md`
-    - Language: English. Sections in this order: What it does, Requirements, Install, Set up Kiro, Commands, Configuration, Supported commands, Troubleshooting, Update, Uninstall
+    - Language: English. Sections in this order: What it does, Requirements, Install, Set up Kiro, Commands, Configuration, Supported commands, Long lists and hidden lines, Masking of sensitive data, Troubleshooting, Update, Uninstall
     - Install: `cd C:\tools\kiro-token-killer`, `npm install -g .`, `ktk doctor`
     - Set up Kiro: select Command Prompt as default terminal profile in Kiro, run `ktk install -g kiro` for all projects or `ktk install kiro` in one project, start a new Kiro session. Kiro IDE older than 1.4.236: add `--deny`
-    - Configuration: both JSON examples from the design section Data Models
+    - Configuration: the examples of `config.json` and `.ktk.json` from the design section Data Models, and both modes
+    - Long lists and hidden lines: a tree, a marker for hidden lines, and how long outputs are saved
+    - Masking: the types, the example of `masking.json`, and that only output passing through `ktk` is masked
     - Supported commands: one row per key of `ELIGIBLE` in `src/rewrite.js`
     - Troubleshooting: `hook-debug.log`, `KTK_DEBUG=1`, `KTK_DISABLED=1`, and a warning that logs in `%USERPROFILE%\.ktk` can still contain confidential build output, although sensitive data is masked
     - Update: `ktk update --check`, `ktk update`, and `ktk update --refresh` for installations without a git clone
@@ -273,8 +275,9 @@ flowchart TD
 
 - There are no optional tasks. Every task is required.
 - The following checks need the real company laptop and are done by the user after task 8. They are not tasks for the agent:
-  1. `npm install -g .` in the project folder, then `ktk doctor` shows `git`, `maven` with `(IntelliJ)`, `npm`, `jdks` and `ktk on PATH`.
+  1. `npm install -g .` in the project folder, then `ktk doctor` shows `git`, `maven` with `(IntelliJ)`, `npm`, `jdks`, `mode` `filter`, `masking` `on` and `ktk on PATH`.
   2. `ktk install -g kiro`, then a new Kiro session. Ask Kiro to run `git status`. The executed command is `ktk git status`.
   3. `ktk mvn test` works in a real Maven project with the company repository.
   4. `ktk find . -name "*.java"` works in a folder that contains `.java` files.
   5. No PowerShell block message appears.
+  6. Masking matches the company standard, tested with invented values.

@@ -54,7 +54,7 @@ flowchart LR
 | `src/run.js` | Runner | all of the above except `hook`, `setup`, `update`, `report` |
 | `src/cli.js` | command dispatch | all |
 
-The folder `bench` is maintained outside this specification. Create no other source files. Load project modules with relative paths, for example `require('./text')`.
+The folders `bench` and `docs` and the file `CHANGELOG.md` are maintained outside this specification. Create no other source files. Load project modules with relative paths, for example `require('./text')`.
 
 ## Components and Interfaces
 
@@ -2283,7 +2283,7 @@ const stubTools = (scripts = {}) => ({
 
 ## Testing Strategy
 
-- One test file per module: `test/<module>.test.js`. Put no other `.js` files in `test`.
+- One test file per module: `test/<module>.test.js`. In addition: `test/properties.test.js` for the Correctness Properties and `test/evidence.test.js` for what must survive filtering. The repository also contains `test/bench.test.js`, which belongs to the folder `bench`. Put no other `.js` files in `test`.
 - Load Vectors with `require('./vectors.json')` and create one `test(...)` per item, so that a failure names the item.
 - Do not open or print `vectors.json` as a whole. When an item fails, read only that item.
 - Never change `test/vectors.json` and never change an expected value to make a test pass.
