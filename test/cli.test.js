@@ -11,8 +11,9 @@ const windows = { skip: process.platform !== 'win32' && 'needs Windows' };
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'ktk-'));
 const cwd = tmp();
 const home = tmp();
+const userHome = tmp();
 const ktk = (args, { env = {}, input = '' } = {}) => spawnSync(process.execPath, [BIN, ...args], {
-  cwd, input, encoding: 'utf8', env: { ...process.env, KTK_HOME: home, ...env },
+  cwd, input, encoding: 'utf8', env: { ...process.env, KTK_HOME: home, HOME: userHome, USERPROFILE: userHome, ...env },
 });
 
 test('git status on a clean repository', windows, () => {
@@ -56,8 +57,21 @@ test('hook', () => {
   assert.match(fs.readFileSync(path.join(home, 'hook-debug.log'), 'utf8'), /PAYLOAD/);
 });
 
+test('install and uninstall through the command line', () => {
+  const hookFile = (root) => path.join(root, '.kiro', 'hooks', 'ktk.json');
+  assert.strictEqual(ktk(['install', '-g', 'kiro']).status, 0);
+  assert.ok(fs.existsSync(hookFile(userHome)));
+  assert.strictEqual(ktk(['install', 'kiro']).status, 0);
+  assert.ok(fs.existsSync(hookFile(cwd)));
+  assert.strictEqual(ktk(['uninstall', '-g', 'kiro']).status, 0);
+  assert.ok(!fs.existsSync(hookFile(userHome)));
+  assert.ok(fs.existsSync(hookFile(cwd)));
+  assert.strictEqual(ktk(['uninstall', '--all']).status, 0);
+  assert.ok(!fs.existsSync(hookFile(cwd)));
+});
+
 test('exit codes and rewrite', () => {
-  for (const args of [['nope'], ['init', '--x']]) assert.strictEqual(ktk(args).status, 1);
+  for (const args of [['nope'], ['init', '--x'], ['install'], ['install', '-g'], ['install', 'cursor'], ['uninstall'], ['uninstall', '--all', 'kiro']]) assert.strictEqual(ktk(args).status, 1);
   for (const args of [['doctor'], ['gain'], ['--help'], ['--version']]) assert.strictEqual(ktk(args).status, 0);
   assert.strictEqual(ktk(['rewrite', 'mvn test']).stdout, 'ktk mvn test\n');
   assert.strictEqual(ktk(['rewrite', 'dir']).stdout, '(unchanged)\n');

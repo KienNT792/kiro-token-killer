@@ -9,12 +9,14 @@ function doctorLines(ctx) {
   let maven;
   try { const m = findMaven(ctx, cfg); maven = m && `${m.exe} (${m.source})`; } catch (e) { maven = `ERROR ${e.message}`; }
   const jdks = Object.entries(findJdks(ctx, cfg)).map(([v, h]) => `${v}=${h}`).join('; ');
+  const hookIn = (root) => { const file = path.join(root, '.kiro', 'hooks', 'ktk.json'); return isFile(file) && file; };
   const rows = [
     ['node', process.version], ['git', which(ctx, 'git')], ['git unix tools', gitRoot(ctx)], ['maven', maven],
     ['gradle', isFile(path.join(ctx.cwd, 'gradlew.bat')) ? 'gradlew.bat' : which(ctx, 'gradle')],
     ['npm', which(ctx, 'npm')], ['python', which(ctx, 'python') || which(ctx, 'py')], ['ruff', which(ctx, 'ruff')], ['rg', which(ctx, 'rg')],
     ['JAVA_HOME', ctx.env.JAVA_HOME], ['jdks', jdks], ['project java', cfg.java || requiredJava(ctx.cwd)],
-    ['kiro hook', isFile(path.join(ctx.cwd, '.kiro', 'hooks', 'ktk.json')) && '.kiro/hooks/ktk.json'],
+    ['hook (project)', hookIn(ctx.cwd)],
+    ['hook (global)', hookIn(ctx.home)],
     ['ktk on PATH', which(ctx, 'ktk')],
   ];
   return rows.map(([k, v]) => `${k.padEnd(15)} ${v || 'NOT FOUND'}`);

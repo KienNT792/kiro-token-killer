@@ -46,9 +46,9 @@ flowchart LR
 | `src/plan.js` | tool name and arguments to a run plan | `rewrite` |
 | `src/tools.js` | real executable lookup used by the plan | `context`, `java` |
 | `src/native.js` | `tree` and `cat` | `text`, `filters` |
-| `src/init.js` | `ktk init` | |
+| `src/setup.js` | `ktk install`, `ktk uninstall` | |
 | `src/report.js` | `ktk doctor`, `ktk gain` | `context`, `java`, `store` |
-| `src/run.js` | Runner | all of the above except `hook`, `init`, `report` |
+| `src/run.js` | Runner | all of the above except `hook`, `setup`, `report` |
 | `src/cli.js` | command dispatch | all |
 
 Create no other source files. Load project modules with relative paths, for example `require('./text')`.
@@ -62,7 +62,7 @@ Create no other source files. Load project modules with relative paths, for exam
 ```json
 {
   "name": "kiro-token-killer",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Shortens command output before Kiro reads it",
   "private": true,
   "license": "UNLICENSED",
@@ -718,9 +718,9 @@ function handleHook(input, { deny, disabled, log }) {
 }
 ```
 
-### src/init.js
+### src/setup.js
 
-Exports: `init(cwd, scriptPath, { deny, dryRun }, log)`, `hookConfig(scriptPath, deny)`, `STEERING`.
+Exports: `install`, `uninstall`, `uninstallAll`, `hookConfig(scriptPath, deny)`, `STEERING`. Imports: `fs`, `path`.
 
 `hookConfig` returns this object. `<script>` is `scriptPath` with `/` instead of `\`. With `deny`, the command ends with ` hook --deny`.
 
@@ -758,7 +758,99 @@ inclusion: always
 - For unfiltered output run `ktk raw <command>`.
 ```
 
-`init` handles two files in this order: `.kiro\hooks\ktk.json` (content `JSON.stringify(config, null, 2) + '\n'`) and `.kiro\steering\ktk.md`. For each file: same content exists: `log('unchanged <relative path>')`. Otherwise with `dryRun`: `log('would write <relative path>')`. Otherwise create the folder, write the file and `log('wrote <relative path>')`. Build relative paths with `path.join`.
+The path of every project install is recorded in `projects.json` in the user data folder, so that `ktk uninstall --all` can find it. Deleting only known data files is deliberate, because `KTK_HOME` may point to a folder with other content.
+
+**Copy exactly** below `hookConfig` and `STEERING`:
+
+```js
+// Each file ktk owns inside a .kiro folder, with the text that proves ktk wrote it.
+const FILES = [
+  { rel: path.join('hooks', 'ktk.json'), marker: '"ktk-rewrite"', content: (script, deny) => `${JSON.stringify(hookConfig(script, deny), null, 2)}\n` },
+  { rel: path.join('steering', 'ktk.md'), marker: '# Kiro Token Killer (ktk)', content: () => STEERING },
+];
+const DATA_FILES = ['config.json', 'stats.jsonl', 'hook-debug.log', 'projects.json'];
+
+const read = (file) => { try { return fs.readFileSync(file, 'utf8'); } catch { return null; } };
+const removeIfEmpty = (dir) => { try { fs.rmdirSync(dir); } catch { /* missing or not empty */ } };
+const registryFile = (ctx) => path.join(ctx.dataDir, 'projects.json');
+
+function readProjects(ctx) {
+  try {
+    const list = JSON.parse(read(registryFile(ctx)));
+    return Array.isArray(list) ? list.filter((p) => typeof p === 'string') : [];
+  } catch { return []; }
+}
+
+function writeProjects(ctx, projects) {
+  fs.mkdirSync(ctx.dataDir, { recursive: true });
+  fs.writeFileSync(registryFile(ctx), `${JSON.stringify(projects, null, 2)}\n`);
+}
+
+function install(ctx, scriptPath, { global, deny, dryRun }, log) {
+  const root = global ? ctx.home : ctx.cwd;
+  const plan = FILES.map((f) => ({ file: path.join(root, '.kiro', f.rel), marker: f.marker, content: f.content(scriptPath, deny) }));
+  for (const { file, marker } of plan) {
+    const current = read(file);
+    if (current !== null && !current.includes(marker)) throw new Error(`${file} was not created by ktk; rename or delete it first`);
+  }
+  for (const { file, content } of plan) {
+    if (read(file) === content) { log(`unchanged ${file}`); continue; }
+    if (dryRun) { log(`would write ${file}`); continue; }
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, content);
+    log(`wrote ${file}`);
+  }
+  if (!global && !dryRun) {
+    const projects = readProjects(ctx);
+    if (!projects.includes(root)) writeProjects(ctx, [...projects, root]);
+  }
+}
+
+// Removes the ktk files below root. Returns the number of files found.
+function removeFrom(root, dryRun, log) {
+  let found = 0;
+  let removed = false;
+  for (const { rel, marker } of FILES) {
+    const file = path.join(root, '.kiro', rel);
+    const current = read(file);
+    if (current === null) continue;
+    found++;
+    if (!current.includes(marker)) { log(`kept ${file} (not created by ktk)`); continue; }
+    if (dryRun) { log(`would remove ${file}`); continue; }
+    fs.rmSync(file);
+    removed = true;
+    log(`removed ${file}`);
+    removeIfEmpty(path.dirname(file));
+  }
+  if (removed) removeIfEmpty(path.join(root, '.kiro'));
+  return found;
+}
+
+function uninstall(ctx, { global, dryRun }, log) {
+  const root = global ? ctx.home : ctx.cwd;
+  if (removeFrom(root, dryRun, log) === 0) log(`nothing to remove in ${path.join(root, '.kiro')}`);
+  if (!global && !dryRun) {
+    const projects = readProjects(ctx);
+    if (projects.includes(root)) writeProjects(ctx, projects.filter((p) => p !== root));
+  }
+}
+
+function uninstallAll(ctx, { dryRun }, log) {
+  for (const root of new Set([ctx.home, ctx.cwd, ...readProjects(ctx)])) removeFrom(root, dryRun, log);
+  // Delete known files only: KTK_HOME may point to a folder with other content.
+  const logs = path.join(ctx.dataDir, 'logs');
+  let names = [];
+  try { names = fs.readdirSync(logs).filter((n) => /^\d+-\d+-[\w-]+\.log$/.test(n)); } catch { /* no logs */ }
+  const data = [...DATA_FILES.map((n) => path.join(ctx.dataDir, n)), ...names.map((n) => path.join(logs, n))].filter((f) => fs.existsSync(f));
+  if (data.length > 0) log(`${dryRun ? 'would remove' : 'removed'} ${data.length} data files in ${ctx.dataDir}`);
+  if (!dryRun) {
+    for (const file of data) fs.rmSync(file, { force: true });
+    removeIfEmpty(logs);
+    removeIfEmpty(ctx.dataDir);
+  }
+  log('to remove the program itself, run: npm uninstall -g kiro-token-killer');
+}
+```
 
 ### src/report.js
 
@@ -780,7 +872,8 @@ Exports: `doctorLines(ctx)` and `gainLines(ctx)`. Both return `string[]`.
 | `JAVA_HOME` | `ctx.env.JAVA_HOME` |
 | `jdks` | `<version>=<folder>` for each JDK, joined with `; ` |
 | `project java` | `cfg.java`, otherwise `requiredJava(ctx.cwd)` |
-| `kiro hook` | `.kiro/hooks/ktk.json` when that file exists in `ctx.cwd` |
+| `hook (project)` | full path of `.kiro\hooks\ktk.json` in `ctx.cwd` when that file exists |
+| `hook (global)` | full path of `.kiro\hooks\ktk.json` in `ctx.home` when that file exists |
 | `ktk on PATH` | `which(ctx, 'ktk')` |
 
 `gainLines`: with no statistics return `['no data yet']`. Otherwise a header row, one row per `cmd` sorted ascending, and a last row `TOTAL`. Columns: `command` (`padEnd(10)`), `runs` (`padStart(6)`), `raw tokens` (`padStart(12)`), `ktk tokens` (`padStart(12)`), `saved` (`padStart(8)`), joined without a separator. Tokens = `Math.round(bytes / 4)`. Saved = `Math.round((1 - out / raw) * 100) + '%'`, or `0%` when raw is 0.
@@ -796,7 +889,8 @@ Export: `main(argv, ctx = createContext())`, async, returns the exit code. `cmd 
 | `hook` | see below | from `handleHook` |
 | `rewrite` | print `rewrite(args.join(' '))`, or `(unchanged)` when it is `null` | 0 |
 | `doctor`, `gain` | print the lines | 0 |
-| `init` | allowed options: `--deny`, `--dry-run`. Any other argument: throw `Error('unknown option "<value>"')`. Then call `init(ctx.cwd, <absolute path of bin/ktk.js>, options, print)` | 0 |
+| `install`, `uninstall` | `setup(cmd, args, ctx)`, see below | 0 |
+| `init` | same as `install kiro`: `setup('install', ['kiro', ...args], ctx)` | 0 |
 | `raw` | `raw(args, ctx)` | from the command |
 | anything else | `run(cmd, args, ctx)` | from the tool |
 
@@ -809,6 +903,38 @@ Except for `hook`, catch every error, write `ktk: <message>\n` to stderr and ret
 3. Call `handleHook(input, { deny: args.includes('--deny'), disabled: ctx.env.KTK_DISABLED === '1', log: (t) => debugLog(ctx, t) })`.
 4. Write `stdout` and `stderr` of the result and return `code`.
 
+`flags` and `setup`, **copy exactly:**
+
+```js
+function flags(args, allowed) {
+  const bad = args.find((a) => !allowed.includes(a));
+  if (bad !== undefined) throw new Error(`unknown option "${bad}"`);
+  return (name) => args.includes(name);
+}
+
+const SETUP_USAGE = {
+  install: 'usage: ktk install [-g] kiro [--deny] [--dry-run]',
+  uninstall: 'usage: ktk uninstall [-g] kiro [--dry-run], or ktk uninstall --all [--dry-run]',
+};
+
+function setup(action, args, ctx) {
+  const { install, uninstall, uninstallAll } = require('./setup');
+  const has = flags(args.filter((a) => a !== 'kiro'), ['-g', '--global', '--dry-run', action === 'install' ? '--deny' : '--all']);
+  const targets = args.filter((a) => a === 'kiro').length;
+  const options = { global: has('-g') || has('--global'), deny: has('--deny'), dryRun: has('--dry-run') };
+  const log = (line) => process.stdout.write(`${line}\n`);
+  if (has('--all')) {
+    if (targets > 0 || options.global) throw new Error(SETUP_USAGE.uninstall);
+    uninstallAll(ctx, options, log);
+    return 0;
+  }
+  if (targets !== 1) throw new Error(SETUP_USAGE[action]);
+  if (action === 'install') install(ctx, path.resolve(__dirname, '..', 'bin', 'ktk.js'), options, log);
+  else uninstall(ctx, options, log);
+  return 0;
+}
+```
+
 Load modules inside the branch that needs them, so that `ktk hook` starts fast. Never call `process.exit()`, because it can cut off output. `bin/ktk.js` sets `process.exitCode`.
 
 Help text, **copy exactly:**
@@ -816,13 +942,20 @@ Help text, **copy exactly:**
 ```text
 ktk - Kiro Token Killer
 
-  ktk <tool> [args]            run a tool and shorten its output
-  ktk raw <command> [args]     run a command without filtering
-  ktk rewrite "<command>"      show what the Kiro hook would run
-  ktk init [--deny] [--dry-run]  write the Kiro hook and steering file into this project
-  ktk doctor                   show detected tools
-  ktk gain                     show estimated savings
-  ktk hook [--deny]            used by Kiro, reads JSON from stdin
+  ktk <tool> [args]          run a tool and shorten its output
+  ktk raw <command> [args]   run a command without filtering
+  ktk rewrite "<command>"    show what the Kiro hook would run
+  ktk install kiro           set up Kiro for this project
+  ktk install -g kiro        set up Kiro for all projects of this user
+  ktk uninstall kiro         remove the setup from this project
+  ktk uninstall -g kiro      remove the setup for all projects of this user
+  ktk uninstall --all        remove every setup and all ktk data
+  ktk doctor                 show detected tools
+  ktk gain                   show estimated savings
+  ktk hook [--deny]          used by Kiro, reads JSON from stdin
+
+install options: --deny (block instead of rewrite), --dry-run (write nothing)
+uninstall options: --dry-run (remove nothing)
 
 tools: git mvn gradle npm ng jest vitest tsc eslint prettier pytest mypy ruff pip ls tree cat find grep rg
 ```
@@ -849,6 +982,10 @@ All keys are optional.
 ```json
 { "java": 8 }
 ```
+
+### projects.json in the user data folder
+
+An array of absolute project folders: `["C:\\work\\api"]`
 
 ### stats.jsonl
 

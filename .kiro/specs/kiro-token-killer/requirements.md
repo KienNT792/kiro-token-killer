@@ -170,17 +170,22 @@ Kiro CLI, Claude Code, Git Bash syntax, macOS, Linux, pnpm, yarn, docker, kubect
 4. IF `maven.home` is set and contains no `bin\mvn.cmd`, THEN THE Runner SHALL stop with an error and exit code 1.
 5. WHERE the environment variable `KTK_DISABLED` is `1`, THE Hook SHALL rewrite nothing and THE Runner SHALL use Live mode.
 
-### Requirement 11: Project setup for Kiro
+### Requirement 11: Install and uninstall the Kiro setup
 
-**User Story:** As a developer, I want one command that sets up a project, so that Kiro uses KTK and follows its rules.
+**User Story:** As a developer, I want to install and remove the Kiro setup with one command, for one project or for all my projects, so that I do not edit files by hand.
 
 #### Acceptance Criteria
 
-1. WHEN `ktk init` runs, THE KTK SHALL write `.kiro/hooks/ktk.json` and `.kiro/steering/ktk.md` in the current folder with the exact content defined in the design.
+1. WHEN `ktk install kiro` runs, THE KTK SHALL write `.kiro/hooks/ktk.json` and `.kiro/steering/ktk.md` in the current folder with the exact content defined in the design.
 2. WHEN a file already has the expected content, THE KTK SHALL print `unchanged` for it and not write it.
-3. WHERE `--dry-run` is set, THE KTK SHALL print the planned files and write nothing.
+3. WHERE `--dry-run` is set, THE KTK SHALL print the planned changes and change nothing.
 4. WHERE `--deny` is set, THE KTK SHALL add `--deny` to the hook command.
-5. IF an unknown option is given, THEN THE KTK SHALL print an error and exit with code 1.
+5. IF an unknown option or target is given, or the target is missing, THEN THE KTK SHALL print an error and exit with code 1.
+6. WHERE `-g` or `--global` is set, THE KTK SHALL use the `.kiro` folder in the user home folder instead of the current folder.
+7. WHEN `ktk uninstall kiro` runs, THE KTK SHALL remove the two files of the selected scope and no other file.
+8. IF one of the two files exists and was not created by KTK, THEN THE KTK SHALL neither overwrite nor remove it.
+9. WHEN `ktk uninstall --all` runs, THE KTK SHALL remove the setup from the user home folder, the current folder and every project recorded by `ktk install kiro`, and remove the known KTK files in the user data folder.
+10. WHEN `ktk uninstall --all` ends, THE KTK SHALL print the command `npm uninstall -g kiro-token-killer` and not run it.
 
 ### Requirement 12: Diagnostics and statistics
 

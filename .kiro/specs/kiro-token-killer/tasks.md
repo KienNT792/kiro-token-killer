@@ -63,13 +63,18 @@ Rules for every task:
     - Test: `readStats` returns recorded entries and skips a line with the text `{bad`
     - **Done when:** `node --test test/store.test.js`
     - _Requirements: 5.6, 12.2, 12.6_
-  - [x] 2.6 Implement `src/init.js`
-    - **Files:** `src/init.js`, `test/init.test.js`
-    - Follow the design. Copy the steering text exactly
-    - Test in a temp folder with `scriptPath` `C:\\k\\bin\\ktk.js`: first call logs two `wrote` lines, second call logs two `unchanged` lines, `dryRun` in an empty folder logs two `would write` lines and creates no `.kiro` folder
-    - Test the parsed hook file: `hooks[0].action.command` is `node "C:/k/bin/ktk.js" hook`, and with `deny` it is `node "C:/k/bin/ktk.js" hook --deny`
-    - **Done when:** `node --test test/init.test.js`
-    - _Requirements: 11.1, 11.2, 11.3, 11.4_
+  - [x] 2.6 Implement `src/setup.js`
+    - **Files:** `src/setup.js`, `test/setup.test.js`
+    - Follow the design. Copy the steering text and the marked code exactly
+    - In the tests, a context is `{ env: {}, home, cwd, dataDir }`. `home` and `cwd` are two new temp folders, `dataDir` is `<home>\.ktk`. Never use the real home folder. `scriptPath` is `C:\\k\\bin\\ktk.js`
+    - Test `install` for a project: `dryRun` logs two `would write` lines and creates neither `.kiro` nor `dataDir`. The first call logs two `wrote` lines, the second call two `unchanged` lines
+    - Test the parsed hook file: `hooks[0].action.command` is `node "C:/k/bin/ktk.js" hook`. `hookConfig(scriptPath, true)` gives `node "C:/k/bin/ktk.js" hook --deny`
+    - Test `global`: `install` writes to `home` and not to `cwd`. `uninstall` with `global` removes both files and keeps another file in `.kiro\steering`. A second `uninstall` logs a line that starts with `nothing to remove`
+    - Test a file `.kiro\steering\ktk.md` with the text `mine`: `install` throws an error that contains `not created by ktk` and writes no hook file. `uninstall` logs a line that starts with `kept` and keeps the file
+    - Test `uninstallAll` called from a third folder after installs in two projects and globally: all hook files are gone. A file `keep.txt` in `dataDir` is kept. The last log line contains `npm uninstall -g kiro-token-killer`
+    - Test that a `projects.json` with the text `{bad` is ignored
+    - **Done when:** `node --test test/setup.test.js`
+    - _Requirements: 11.1, 11.2, 11.3, 11.4, 11.6, 11.7, 11.8, 11.9, 11.10_
 
 - [x] 3. Build the modules that use the first group
   - [x] 3.1 Implement `src/filters.js`
@@ -131,7 +136,7 @@ Rules for every task:
   - [x] 5.3 Implement `src/report.js`
     - **Files:** `src/report.js`, `test/report.test.js`
     - Follow the tables in the design
-    - Test `doctorLines` with an empty environment: 14 lines, the line for `git` ends with `NOT FOUND`
+    - Test `doctorLines` with an empty environment: 15 lines, the line for `git` ends with `NOT FOUND`
     - Test `gainLines`: without data `['no data yet']`. With `mvn` 4000 raw and 400 out bytes, and `git` 400 raw and 400 out bytes: 4 rows, order header, `git`, `mvn`, `TOTAL`. The `mvn` row ends with `90%`, the `TOTAL` row ends with `82%`
     - **Done when:** `node --test test/report.test.js`
     - _Requirements: 12.1, 12.3, 12.4_
@@ -152,14 +157,15 @@ Rules for every task:
   - [x] 6.2 Implement `src/cli.js`
     - **Files:** `src/cli.js`, `test/cli.test.js`
     - Follow the command table. Copy the help text exactly
-    - The tests start `process.execPath` with `[<path of bin/ktk.js>, ...args]` through `spawnSync`, with a temp folder as `cwd` and `env` `{ ...process.env, KTK_HOME: <second temp folder> }`
+    - The tests start `process.execPath` with `[<path of bin/ktk.js>, ...args]` through `spawnSync`, with a temp folder as `cwd` and `env` `{ ...process.env, KTK_HOME: <second temp folder>, USERPROFILE: <third temp folder> }`
     - Test `git status` after `git init` in the temp folder: stdout contains `clean`, exit code 0
     - Test a batch file: write `gradlew.bat` with the lines `@echo off`, `echo error: %*`, `exit /b 3`, joined with `\r\n`. Run `ktk gradle test "a b"` (three arguments: `gradle`, `test`, `a b`). Exit code is 3, stdout contains `"a b"` with the quotes, and `--console=plain`
     - Test the same batch file with `KTK_DISABLED` set to `1`: exit code is 3
     - Test `gradle test` with the extra argument `%PATH%`: exit code 1, stderr contains `not supported for batch files`
     - Test `hook` with stdin `{"tool_input":{"command":"git status"}}`: stdout contains `ktk git status`, exit code 0. With stdin `x`: empty stdout, exit code 0
     - Test `hook` with `KTK_DEBUG` set to `1` and stdin `PAYLOAD`: `hook-debug.log` contains `PAYLOAD`
-    - Test exit code 1 for `nope` and for `init --x`. Test exit code 0 for `doctor`, `gain`, `--help` and `--version`
+    - Test `install -g kiro`, `install kiro`, `uninstall -g kiro` and `uninstall --all` in this order: exit code 0 each time, and the hook files exist or are gone as expected
+    - Test exit code 1 for `nope`, `init --x`, `install`, `install cursor`, `uninstall` and `uninstall --all kiro`. Test exit code 0 for `doctor`, `gain`, `--help` and `--version`
     - Test `rewrite "mvn test"` prints `ktk mvn test`, and `rewrite dir` prints `(unchanged)`
     - **Done when:** `node --test test/cli.test.js`
     - _Requirements: 3.6, 3.7, 4.1, 4.3, 4.5, 5.1, 10.5, 11.5, 12.1, 12.5_
@@ -177,21 +183,21 @@ Rules for every task:
 - [x] 7. Write the user documentation
   - [x] 7.1 Create `README.md`
     - **Files:** `README.md`
-    - Language: English. Sections in this order: What it does, Requirements, Install, Set up a project, Commands, Configuration, Supported commands, Troubleshooting, Uninstall
+    - Language: English. Sections in this order: What it does, Requirements, Install, Set up Kiro, Commands, Configuration, Supported commands, Troubleshooting, Uninstall
     - Install: `cd C:\tools\kiro-token-killer`, `npm install -g .`, `ktk doctor`
-    - Set up a project: select Command Prompt as default terminal profile in Kiro, `cd` to the project, `ktk init`, start a new Kiro session. Kiro IDE older than 1.4.236: `ktk init --deny`
+    - Set up Kiro: select Command Prompt as default terminal profile in Kiro, run `ktk install -g kiro` for all projects or `ktk install kiro` in one project, start a new Kiro session. Kiro IDE older than 1.4.236: add `--deny`
     - Configuration: both JSON examples from the design section Data Models
     - Supported commands: one row per key of `ELIGIBLE` in `src/rewrite.js`
     - Troubleshooting: `hook-debug.log`, `KTK_DEBUG=1`, `KTK_DISABLED=1`, and a warning that logs in `%USERPROFILE%\.ktk` can contain confidential build output
-    - Uninstall: `npm uninstall -g kiro-token-killer`, then delete `.kiro\hooks\ktk.json` and `.kiro\steering\ktk.md` in each project
-    - **Done when:** `node -e "const t=require('fs').readFileSync('README.md','utf8');for(const s of ['ktk init','ktk doctor','KTK_DEBUG','npm uninstall -g kiro-token-killer'])if(!t.includes(s))process.exit(1)"`
+    - Uninstall: `ktk uninstall --all`, then `npm uninstall -g kiro-token-killer`
+    - **Done when:** `node -e "const t=require('fs').readFileSync('README.md','utf8');for(const s of ['ktk install -g kiro','ktk uninstall --all','ktk doctor','KTK_DEBUG','npm uninstall -g kiro-token-killer'])if(!t.includes(s))process.exit(1)"`
     - _Requirements: 10.1, 11.1, 12.1_
 
 - [x] 8. Final checkpoint
   - Run `npm test`. All tests must pass
   - Run `node bin/ktk.js rewrite "cd api && mvn test"`. The output must be `cd api && ktk mvn test`
   - Check that `package.json` has no `dependencies` and no `devDependencies`
-  - Do not run `npm install -g` and do not run `ktk init`. The user does this
+  - Do not run `npm install -g` and do not run `ktk install`. The user does this
 
 ## Task Dependency Graph
 
@@ -228,7 +234,7 @@ flowchart TD
 - There are no optional tasks. Every task is required.
 - The following checks need the real company laptop and are done by the user after task 8. They are not tasks for the agent:
   1. `npm install -g .` in the project folder, then `ktk doctor` shows `git`, `maven` with `(IntelliJ)`, `npm`, `jdks` and `ktk on PATH`.
-  2. In a real project: `ktk init`, then a new Kiro session. Ask Kiro to run `git status`. The executed command is `ktk git status`.
+  2. `ktk install -g kiro`, then a new Kiro session. Ask Kiro to run `git status`. The executed command is `ktk git status`.
   3. `ktk mvn test` works in a real Maven project with the company repository.
   4. `ktk find . -name "*.java"` works in a folder that contains `.java` files.
   5. No PowerShell block message appears.

@@ -4,13 +4,20 @@ const { createContext } = require('./context');
 
 const HELP = `ktk - Kiro Token Killer
 
-  ktk <tool> [args]            run a tool and shorten its output
-  ktk raw <command> [args]     run a command without filtering
-  ktk rewrite "<command>"      show what the Kiro hook would run
-  ktk init [--deny] [--dry-run]  write the Kiro hook and steering file into this project
-  ktk doctor                   show detected tools
-  ktk gain                     show estimated savings
-  ktk hook [--deny]            used by Kiro, reads JSON from stdin
+  ktk <tool> [args]          run a tool and shorten its output
+  ktk raw <command> [args]   run a command without filtering
+  ktk rewrite "<command>"    show what the Kiro hook would run
+  ktk install kiro           set up Kiro for this project
+  ktk install -g kiro        set up Kiro for all projects of this user
+  ktk uninstall kiro         remove the setup from this project
+  ktk uninstall -g kiro      remove the setup for all projects of this user
+  ktk uninstall --all        remove every setup and all ktk data
+  ktk doctor                 show detected tools
+  ktk gain                   show estimated savings
+  ktk hook [--deny]          used by Kiro, reads JSON from stdin
+
+install options: --deny (block instead of rewrite), --dry-run (write nothing)
+uninstall options: --dry-run (remove nothing)
 
 tools: git mvn gradle npm ng jest vitest tsc eslint prettier pytest mypy ruff pip ls tree cat find grep rg
 `;
@@ -26,6 +33,28 @@ function flags(args, allowed) {
   const bad = args.find((a) => !allowed.includes(a));
   if (bad !== undefined) throw new Error(`unknown option "${bad}"`);
   return (name) => args.includes(name);
+}
+
+const SETUP_USAGE = {
+  install: 'usage: ktk install [-g] kiro [--deny] [--dry-run]',
+  uninstall: 'usage: ktk uninstall [-g] kiro [--dry-run], or ktk uninstall --all [--dry-run]',
+};
+
+function setup(action, args, ctx) {
+  const { install, uninstall, uninstallAll } = require('./setup');
+  const has = flags(args.filter((a) => a !== 'kiro'), ['-g', '--global', '--dry-run', action === 'install' ? '--deny' : '--all']);
+  const targets = args.filter((a) => a === 'kiro').length;
+  const options = { global: has('-g') || has('--global'), deny: has('--deny'), dryRun: has('--dry-run') };
+  const log = (line) => process.stdout.write(`${line}\n`);
+  if (has('--all')) {
+    if (targets > 0 || options.global) throw new Error(SETUP_USAGE.uninstall);
+    uninstallAll(ctx, options, log);
+    return 0;
+  }
+  if (targets !== 1) throw new Error(SETUP_USAGE[action]);
+  if (action === 'install') install(ctx, path.resolve(__dirname, '..', 'bin', 'ktk.js'), options, log);
+  else uninstall(ctx, options, log);
+  return 0;
 }
 
 async function hook(args, ctx) {
@@ -52,12 +81,8 @@ async function main(argv, ctx = createContext()) {
       case 'rewrite': return print([require('./rewrite').rewrite(args.join(' ')) || '(unchanged)']);
       case 'doctor': return print(require('./report').doctorLines(ctx));
       case 'gain': return print(require('./report').gainLines(ctx));
-      case 'init': {
-        const has = flags(args, ['--deny', '--dry-run']);
-        require('./init').init(ctx.cwd, path.resolve(__dirname, '..', 'bin', 'ktk.js'),
-          { deny: has('--deny'), dryRun: has('--dry-run') }, (l) => process.stdout.write(`${l}\n`));
-        return 0;
-      }
+      case 'init': return setup('install', ['kiro', ...args], ctx);
+      case 'install': case 'uninstall': return setup(cmd, args, ctx);
       case 'raw': return await require('./run').raw(args, ctx);
       default: return await require('./run').run(cmd, args, ctx);
     }

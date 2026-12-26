@@ -24,21 +24,34 @@ npm install -g .
 ktk doctor
 ```
 
-## Set up a project
+## Set up Kiro
 
 1. Select **Command Prompt** as the default terminal profile in Kiro.
-2. Run:
+2. Install for all your projects:
+
+   ```bat
+   ktk install -g kiro
+   ```
+
+   Or only for one project:
 
    ```bat
    cd C:\path\to\project
-   ktk init
+   ktk install kiro
    ```
 
 3. Start a new Kiro session.
 
-With a Kiro IDE older than 1.4.236, run `ktk init --deny`. The hook then blocks a supported command and tells the agent to run the `ktk` form.
+| Scope | Files |
+|---|---|
+| Global (`-g`) | `%USERPROFILE%\.kiro\hooks\ktk.json`, `%USERPROFILE%\.kiro\steering\ktk.md` |
+| Project | `.kiro\hooks\ktk.json`, `.kiro\steering\ktk.md` |
 
-The generated hook contains your local install path, so do not commit `.kiro/hooks/ktk.json`.
+Use one scope, not both: Kiro runs global and project hooks side by side, so the second one only adds start-up time.
+
+With a Kiro IDE older than 1.4.236, add `--deny`. The hook then blocks a supported command and tells the agent to run the `ktk` form.
+
+The generated hook contains your local install path, so do not commit a project's `.kiro/hooks/ktk.json`. If you move the `ktk` folder, run the install command again.
 
 ## Commands
 
@@ -47,7 +60,9 @@ The generated hook contains your local install path, so do not commit `.kiro/hoo
 | `ktk <tool> [args]` | Run a tool and shorten its output |
 | `ktk raw <command> [args]` | Run a command without filtering |
 | `ktk rewrite "<command>"` | Show what the hook would run |
-| `ktk init [--deny] [--dry-run]` | Write the hook and the steering file |
+| `ktk install [-g] kiro [--deny] [--dry-run]` | Set up Kiro for this project, or for all projects with `-g` |
+| `ktk uninstall [-g] kiro [--dry-run]` | Remove that setup |
+| `ktk uninstall --all [--dry-run]` | Remove every setup and all `ktk` data |
 | `ktk doctor` | Show detected tools |
 | `ktk gain` | Show estimated savings (bytes divided by 4) |
 
@@ -109,11 +124,14 @@ Commands with a pipe, a redirect or `^` are not rewritten.
 
 ## Uninstall
 
+Remove everything:
+
 ```bat
+ktk uninstall --all
 npm uninstall -g kiro-token-killer
 ```
 
-Then delete `.kiro\hooks\ktk.json` and `.kiro\steering\ktk.md` in each project.
+Run the commands in this order. `ktk uninstall --all` removes the global setup, the setup of the current project and of every project where `ktk install kiro` was used, and the configuration, statistics and logs in `%USERPROFILE%\.ktk`. Add `--dry-run` to see the list first. Files that `ktk` did not create are kept.
 
 ## Development
 
