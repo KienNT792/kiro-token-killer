@@ -47,6 +47,8 @@ function compose(raw, code, filterName, args, save) {
   return `${res.text}\n${hint(save(res.truncated ? res.full : null, res.isTree, noiseRemoved), res, noiseRemoved)}`;
 }
 
+const GRACE = 1000; // milliseconds without output after the tool has ended
+
 // Resolves to { code, buffer }. Never rejects. In live mode the output is masked and printed line by line.
 function execute(spec, ctx, masker) {
   return new Promise((resolve) => {
@@ -59,6 +61,7 @@ function execute(spec, ctx, masker) {
       stdio: [spec.live ? 'inherit' : 'ignore', 'pipe', 'pipe'],
     });
     let done = false;
+    let lastData = 0;
     const end = (code) => {
       if (done) return;
       done = true;
@@ -66,10 +69,22 @@ function execute(spec, ctx, masker) {
       if (notice(counts)) process.stdout.write(`${notice(counts)}\n`);
       resolve({ code, buffer: collector.toBuffer() });
     };
-    child.stdout.on('data', (d) => (live[0] || collector).add(d));
-    child.stderr.on('data', (d) => (live[1] || collector).add(d));
+    child.stdout.on('data', (d) => { lastData = Date.now(); (live[0] || collector).add(d); });
+    child.stderr.on('data', (d) => { lastData = Date.now(); (live[1] || collector).add(d); });
     child.on('error', (e) => { process.stderr.write(`ktk: ${masker.mask(e.message)}\n`); end(127); });
     child.on('close', (code) => end(code === null ? 1 : code));
+    // A background process such as the Gradle daemon can keep the pipes open after the tool has ended.
+    child.on('exit', (code) => {
+      const wait = () => {
+        if (done) return;
+        if (Date.now() - lastData < GRACE) { setTimeout(wait, GRACE / 4); return; }
+        child.stdout.destroy();
+        child.stderr.destroy();
+        end(code === null ? 1 : code);
+      };
+      lastData = Math.max(lastData, Date.now());
+      setTimeout(wait, GRACE / 4);
+    });
   });
 }
 

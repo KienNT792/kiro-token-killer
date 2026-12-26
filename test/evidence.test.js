@@ -87,8 +87,8 @@ test('failures at different places stay separate, the rest is listed', () => {
   for (let i = 0; i < 40; i++) raw.push(`[ERROR] com.acme.ATest.a${i} -- Time elapsed: 0.1 s <<< FAILURE!`, 'org.opentest4j.AssertionFailedError: expected: <1> but was: <2>', `\tat com.acme.ATest.a${i}(ATest.java:${i})`, '');
   raw.push('[INFO] Results:', '[ERROR] Failures: ', ...noise(40, '[ERROR]   ATest.a#:# expected: <1> but was: <2>'), '[ERROR] Tests run: 40, Failures: 40, Errors: 0, Skipped: 0');
   const out = compose(raw.join('\n'), 1, 'maven', ['test'], () => 'k7f3');
-  assert.match(out, /ATest\.java:9\)\n\[ktk: 30 more failures with other errors, listed here:\]\n\[ERROR\] Failures:/);
-  assert.match(out, /ATest\.a40:40 expected/);
+  assert.match(out, /ATest\.java:9\)\n\[ktk: 30 more failures with other errors:\]\n\[ERROR\] {3}ATest\.a10:10 expected/);
+  assert.match(out, /ATest\.a39:39 expected/);
 });
 
 test('pytest shows the failing line below long decorators', () => {

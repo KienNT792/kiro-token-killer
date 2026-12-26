@@ -18,13 +18,19 @@ const WORK = path.resolve(option('work', path.join(os.tmpdir(), 'ktk-bench')));
 const OUT = path.resolve(option('out', path.join(WORK, 'results')));
 const NOISE = /[\\/](node_modules|\.git|target|build|dist|\.gradle|\.angular|__pycache__|\.venv)[\\/]/;
 
-const shell = (command, cwd, env, input) => {
+const shell = (command, cwd, env) => {
+  // Written to a file and not to a pipe: the Gradle daemon would keep a pipe open. 2>&1 keeps the order of both streams.
+  const file = path.join(OUT, 'output.tmp');
+  const out = fs.openSync(file, 'w');
   const start = process.hrtime.bigint();
-  // 2>&1 merges both streams in order, like a terminal.
-  const res = spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"${command} 2>&1"`], {
-    cwd, env, input, windowsVerbatimArguments: true, windowsHide: true, maxBuffer: 1 << 30, timeout: 20 * 60 * 1000,
+  const res = spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"${command}"`], {
+    cwd, env, stdio: ['ignore', out, out], windowsVerbatimArguments: true, windowsHide: true, timeout: 10 * 60 * 1000,
   });
-  return { code: res.status, text: res.stdout.toString('utf8'), ms: Number(process.hrtime.bigint() - start) / 1e6 };
+  const ms = Number(process.hrtime.bigint() - start) / 1e6;
+  fs.closeSync(out);
+  const text = fs.readFileSync(file, 'utf8');
+  if (res.error) throw new Error(`${command}: ${res.error.code}\n${text.slice(-500)}`);
+  return { code: res.status, text, ms };
 };
 const plain = (s) => s.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').replace(/\r\n/g, '\n').replace(/[^\n]*\r/g, '');
 const squash = (s) => s.replace(/\s+/g, '');
@@ -191,6 +197,7 @@ function main() {
     const { dir, reset } = checkout(repo);
     const env = envFor((repo.path || []).map((p) => path.join(dir, p)));
     const marker = path.join(dir, '.git', 'bench-ready');
+    process.stdout.write(`${repo.name}: setup\n`);
     if (!fs.existsSync(marker)) {
       for (const command of repo.setup) {
         const res = shell(command, dir, env);

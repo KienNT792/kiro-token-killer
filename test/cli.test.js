@@ -157,3 +157,16 @@ test('batch output, saved logs, ktk raw and git diff are masked', windows, () =>
   git('add', '-A');
   assert.match(run(['git', 'diff', '--cached']).stdout, /\+password: \[MASKED:password\]/);
 });
+
+test('a background process that keeps the pipes open does not block', { ...windows, timeout: 20000 }, () => {
+  const dir = tmp();
+  fs.writeFileSync(path.join(dir, 'daemon.js'), "require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { detached: true, stdio: ['ignore', 'inherit', 'inherit'], windowsHide: true }).unref(); console.log('BUILD done'); process.exitCode = 4;");
+  fs.writeFileSync(path.join(dir, 'gradlew.bat'), `@"${process.execPath}" daemon.js\r\n@exit /b 4\r\n`);
+  const file = path.join(dir, 'out.txt');
+  const out = fs.openSync(file, 'w');
+  const start = Date.now();
+  const r = spawnSync(process.execPath, [BIN, 'gradle', 'test'], { cwd: dir, stdio: ['ignore', out, out], env: { ...process.env, KTK_HOME: tmp() } });
+  assert.strictEqual(r.status, 4);
+  assert.match(fs.readFileSync(file, 'utf8'), /BUILD done/);
+  assert.ok(Date.now() - start < 15000);
+});

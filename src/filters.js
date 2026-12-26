@@ -58,8 +58,8 @@ function nameLines(names) {
 }
 
 // items: lines, or failures as { name, key, lines }. Failures with the same key have the same cause:
-// the first one is printed, the others are named. Returns { lines, dropped } where dropped counts the
-// failures behind the limit, which are not mentioned at all.
+// the first one is printed, the others are named. Returns { lines, dropped } where dropped holds the names
+// of failures behind the limit, which are not mentioned at all.
 function groupFailures(items) {
   const groups = new Map();
   for (const it of items) {
@@ -67,12 +67,13 @@ function groupFailures(items) {
     if (!groups.has(it.key)) groups.set(it.key, []);
     groups.get(it.key).push(it);
   }
-  const shown = new Set([...groups.keys()].slice(0, MAX_FAILURES));
+  // The most frequent errors are the most useful ones.
+  const shown = new Set([...groups.entries()].sort((a, b) => b[1].length - a[1].length).slice(0, MAX_FAILURES).map(([key]) => key));
   const lines = [];
-  let dropped = 0;
+  const dropped = [];
   for (const it of items) {
     if (typeof it === 'string') { lines.push(it); continue; }
-    if (!shown.has(it.key)) { dropped++; continue; }
+    if (!shown.has(it.key)) { dropped.push(it.name); continue; }
     const group = groups.get(it.key);
     if (group[0] !== it) continue;
     lines.push(...it.lines);
@@ -148,9 +149,9 @@ function shortenSections(lines) {
     return all.length <= 5 ? all : [...all.slice(0, 3), `[ktk: ${all.length - 3} more parameter sets of ${it.summary}]`];
   }).flat();
   const res = groupFailures(flat);
-  if (res.dropped) {
+  if (res.dropped.length) {
     const at = res.lines.findIndex((l) => /^={3,} short test summary/.test(l));
-    res.lines.splice(at < 0 ? res.lines.length : at, 0, `[ktk: ${res.dropped} more failures with other errors, see the summary]`);
+    res.lines.splice(at < 0 ? res.lines.length : at, 0, `[ktk: ${res.dropped.length} more failures with other errors, see the summary]`);
   }
   return res.lines;
 }
@@ -232,11 +233,21 @@ function mavenFailures(out) {
   }
   const { lines, dropped } = groupFailures(out);
   const from = lines.findIndex((l) => /^\[ERROR\] (Failures|Errors):\s*$/.test(l));
-  if (from < 0) return lines;
+  if (from < 0) return dropped.length ? [...lines, `[ktk: ${dropped.length} more tests failed with other errors:]`, ...nameLines(dropped)] : lines;
   const to = lines.findIndex((l, i) => i > from && /Tests run: \d+, Failures:/.test(l));
   // The summary repeats every failure in one line. It is needed only when failures were left out above.
-  if (dropped > 0) lines.splice(from, 0, `[ktk: ${dropped} more failures with other errors, listed here:]`);
-  else if (out.filter((o) => typeof o !== 'string').length > 5 && to > 0) lines.splice(from, to - from);
+  if (dropped.length > 0 && to > 0) {
+    // "[ERROR]   ATest.adds:12 message" belongs to a dropped "com.acme.ATest.adds". A message can have several lines.
+    const wanted = new Set(dropped.map((n) => n.split('.').slice(-2).join('.')));
+    let keep = true;
+    const rest = lines.slice(from, to).filter((l) => {
+      const m = /^\[ERROR\]\s{2,}([\w$]+\.[\w$]+)/.exec(l);
+      if (m) keep = wanted.has(m[1]);
+      else if (/^\[ERROR\] (Failures|Errors):/.test(l)) { keep = true; return false; }
+      return keep;
+    });
+    lines.splice(from, to - from, `[ktk: ${dropped.length} more failures with other errors:]`, ...rest);
+  } else if (out.filter((o) => typeof o !== 'string').length > 5 && to > 0) lines.splice(from, to - from);
   return lines;
 }
 
@@ -309,7 +320,7 @@ function gradleFailures(out) {
     items.push(l);
   }
   const { lines, dropped } = groupFailures(items);
-  if (dropped) lines.push(`[ktk: ${dropped} more failures with other errors are not shown]`);
+  if (dropped.length) lines.push(`[ktk: ${dropped.length} more tests failed with other errors:]`, ...nameLines(dropped));
   return lines;
 }
 
