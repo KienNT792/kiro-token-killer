@@ -1,0 +1,2 @@
+const { runTests } = require('@vscode/test-electron'); const path = require('path');
+(async () => { for (const version of process.argv.slice(2)) { try { await runTests({ version, extensionDevelopmentPath: path.join(__dirname, 'ext'), extensionTestsPath: path.join(__dirname, 'ext', 'test.js'), launchArgs: ['--disable-workspace-trust', path.join(__dirname, 'ext')] }); } catch (e) { console.log('failed', version, e.message); } } })();

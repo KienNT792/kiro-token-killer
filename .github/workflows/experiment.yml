@@ -1,0 +1,22 @@
+name: Experiment
+on: { push: { branches: ['experiment/**'] } }
+permissions: { contents: read }
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with: { node-version: 22 }
+      - shell: cmd
+        run: |
+          cd exp
+          npm init -y >nul
+          npm install --no-audit --no-fund @vscode/test-electron >nul
+          set PROBE_OUT=%CD%\out.txt
+          node run.js stable 1.105.1 >log.txt 2>&1
+          echo ==== RESULT
+          type out.txt
+          echo ==== LOG
+          powershell -c "Get-Content log.txt -Tail 15"
