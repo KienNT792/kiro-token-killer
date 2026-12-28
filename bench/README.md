@@ -44,13 +44,22 @@ Options: `--mode mask-only`, `--ktk <path of another ktk.js>`, `--work <folder>`
 
 Ten repair tasks (seven Java, three Angular). Each task runs once in the mode `filter` and once in `mask-only`. Both runs use the same hook and steering files, so only the shortening differs.
 
+The commands run in Command Prompt, in the folder of `ktk`. The tasks need a JDK 17 or later, and access to the repositories of Maven and npm. The Maven of IntelliJ is enough. First check that the tasks work on this machine:
+
 ```bat
-ktk install -g kiro
+node bench\ab.js verify java-1
+```
+
+Expected: `ok     java-1: exit code 0 without the fault, 1 with it`. When Git cannot reach GitHub, the message names a zip file to download with the browser. `verify` without a task checks all of them. The three Angular tasks also need npm, and `angular-1` needs Chrome. Leave out a task that does not work, in both modes.
+
+Then run one task after the other:
+
+```bat
 node bench\ab.js plan
 node bench\ab.js start java-1 filter
 ```
 
-`start` prepares a folder and prints the prompt. Open the folder in Kiro, send exactly this prompt in a new session, and enter the credits that Kiro used:
+`start` prepares a folder and prints the prompt. Open the folder in Kiro and send exactly this prompt in a new session. Kiro shows `Est. Credits Used` below the answer. Enter this number:
 
 ```bat
 node bench\ab.js finish 0.42
@@ -59,10 +68,11 @@ node bench\ab.js report
 
 Rules for a fair comparison:
 
-1. Same model, same settings, a new session for every run, no additional prompts.
-2. Follow the order of `plan`. It alternates which mode comes first.
-3. Do not repeat a run because of its result. Repeat it only when Kiro or the network failed.
-4. Stop a run after 30 minutes and enter the credits used so far. The check then counts it as failed.
+1. Same model, same settings, a new session for every run, no additional prompts. Select a fixed model, because `Auto` can use another model in each run.
+2. Run nothing else through `ktk` during a run, because its statistics are part of the result.
+3. Follow the order of `plan`. It alternates which mode comes first.
+4. Do not repeat a run because of its result. Repeat it only when Kiro or the network failed: run `start` again.
+5. Stop a run after 30 minutes and enter the credits used so far. The check then counts it as failed.
 
 `finish` runs the check itself. A run counts as failed when the check fails or when tests were changed.
 

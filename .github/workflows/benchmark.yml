@@ -68,6 +68,23 @@ jobs:
       - name: Every fault of the A/B tasks is found by its check
         shell: cmd
         run: node bench/ab.js verify
+      - name: The A/B tasks work without Git access to GitHub and without Maven on PATH
+        shell: cmd
+        run: |
+          set KTK_AB=%RUNNER_TEMP%\ab
+          set KTK_HOME=%RUNNER_TEMP%\ktk-home
+          mkdir "%KTK_AB%" "%KTK_HOME%"
+          node -e "const r=require('./bench/cases')[0];console.log(r.url+'/archive/'+r.sha+'.zip',r.name+'-'+r.sha+'.zip')" > zip.txt
+          for /f "tokens=1,2" %%a in (zip.txt) do curl -sSfL --retry 3 -o "%KTK_AB%\%%b" %%a || exit /b 1
+          for /f "delims=" %%m in ('where mvn.cmd') do set MVN=%%m
+          node -e "const p=require('path');require('fs').writeFileSync(process.env.KTK_HOME+'/config.json',JSON.stringify({maven:{home:p.dirname(p.dirname(process.env.MVN))}}))"
+          type "%KTK_HOME%\config.json"
+          for /f "delims=" %%n in ('where node.exe') do set NODEDIR=%%~dpn
+          set PATH=%NODEDIR%;C:\Program Files\Git\cmd;%SystemRoot%\System32;%SystemRoot%
+          where mvn && exit /b 1
+          node bench\ab.js verify java-1 || exit /b 1
+          node bench\ab.js start java-1 filter || exit /b 1
+          node bench\ab.js finish 0 || exit /b 1
   terminal:
     runs-on: windows-latest
     timeout-minutes: 30

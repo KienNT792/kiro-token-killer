@@ -25,15 +25,37 @@ tasks: ${tasks.map((t) => t.id).join(' ')}
 modes: ${MODES.join(' ')}`;
 
 const say = (text) => process.stdout.write(`${text}\n`);
-const run = (command, cwd, quiet) => spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"${command}"`], {
-  cwd, windowsVerbatimArguments: true, stdio: quiet ? 'ignore' : 'inherit', timeout: 20 * 60 * 1000,
+const KTK = path.join(__dirname, '..', 'bin', 'ktk.js');
+// Maven runs through ktk without shortening, because ktk finds the Maven of IntelliJ and the right JDK.
+const run = (command, cwd, quiet) => spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"${command.replace(/^mvn /, `"${process.execPath}" "${KTK}" mvn `)}"`], {
+  cwd, windowsVerbatimArguments: true, stdio: quiet ? 'ignore' : 'inherit', timeout: 20 * 60 * 1000, env: { ...process.env, KTK_DISABLED: '1' },
 }).status;
 const git = (cwd, ...args) => {
-  const r = spawnSync('git', ['-c', 'core.longpaths=true', '-c', 'core.autocrlf=false', '-c', 'user.name=bench', '-c', 'user.email=bench@example.com', ...args], { cwd, encoding: 'utf8', maxBuffer: 1 << 28 });
-  if (r.status !== 0) throw new Error(`git ${args[0]} failed: ${r.stderr}`);
+  const r = spawnSync('git', ['-c', 'core.longpaths=true', '-c', 'core.autocrlf=false', '-c', 'user.name=bench', '-c', 'user.email=bench@example.com', ...args], {
+    cwd, encoding: 'utf8', maxBuffer: 1 << 28, timeout: 10 * 60 * 1000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+  });
+  if (r.status !== 0) throw new Error(`git ${args[0]} failed: ${r.error ? r.error.message : r.stderr}`);
   return r.stdout.trim();
 };
 const results = () => { try { return fs.readFileSync(RESULTS, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
+
+// Downloads the project with Git, or takes the archive that was downloaded with a browser.
+function download(repo, dir) {
+  const zip = path.join(ROOT, `${repo.name}-${repo.sha}.zip`);
+  if (fs.existsSync(zip)) {
+    // The tar of Windows can read zip files, the tar of Git for Windows cannot.
+    const tar = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
+    const r = spawnSync(tar, ['-xf', zip, '--strip-components=1', '-C', dir], { encoding: 'utf8' });
+    if (r.status !== 0) throw new Error(`cannot extract ${zip}: ${r.error ? r.error.message : r.stderr}`);
+    return;
+  }
+  try {
+    git(dir, 'fetch', '-q', '--depth', '1', repo.url, repo.sha);
+  } catch (e) {
+    throw new Error(`${e.message.trim()}\n\nDownload this file with a browser, save it in ${ROOT}, and run the command again:\n${repo.url}/archive/${repo.sha}.zip`);
+  }
+  git(dir, 'checkout', '-q', 'FETCH_HEAD');
+}
 
 // One prepared copy of each repository, with its dependencies.
 function cache(name) {
@@ -43,8 +65,7 @@ function cache(name) {
   fs.rmSync(dir, { recursive: true, force: true });
   fs.mkdirSync(dir, { recursive: true });
   git(dir, 'init', '-q');
-  git(dir, 'fetch', '-q', '--depth', '1', repo.url, repo.sha);
-  git(dir, 'checkout', '-q', 'FETCH_HEAD');
+  download(repo, dir);
   for (const command of repo.setup.filter((c) => !c.startsWith('gradlew'))) if (run(command, dir) !== 0) throw new Error(`setup failed: ${command}`);
   fs.writeFileSync(path.join(dir, '.git', 'ready'), '');
   return dir;
@@ -75,7 +96,7 @@ function start(id, mode) {
   fs.writeFileSync(path.join(dir, '.ktk.json'), `${JSON.stringify({ mode })}\n`);
   fs.appendFileSync(path.join(dir, '.git', 'info', 'exclude'), '.ktk.json\n');
   fs.writeFileSync(CURRENT, JSON.stringify({ id, mode, dir, start: Date.now() }));
-  say(`\nFolder: ${dir}\n\n1. Open this folder in Kiro and start a new session.\n2. Use the same model and settings in every run.\n3. Write down the credits, then send exactly this prompt and nothing else:\n\n${task.prompt}\n\n4. When Kiro stops, run: node bench/ab.js finish <credits used>`);
+  say(`\nFolder: ${dir}\n\n1. Open this folder in Kiro and start a new session.\n2. Use the same model and settings in every run.\n3. Send exactly this prompt and nothing else:\n\n${task.prompt}\n\n4. When Kiro stops, read "Est. Credits Used" below the answer, and run: node bench/ab.js finish <credits>`);
 }
 
 function finish(credits) {

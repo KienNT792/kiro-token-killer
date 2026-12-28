@@ -8,9 +8,9 @@ A release candidate has all features of the final version. It becomes 1.0.0 when
 |---|---|
 | Unit tests on Windows with Node.js 18, 22 and 24 | passed |
 | Offline benchmark on five public projects | 43 of 43 cases without a defect, see [results](../bench/RESULTS.md) |
-| Hook in a real Kiro IDE | works on a company laptop with rc.1 |
+| Hook in a real Kiro IDE | works on a company laptop |
 | Output and exit codes in terminals of Visual Studio Code | 150 of 150 commands complete |
-| Terminal setting in a real Kiro IDE | **open** |
+| Terminal setting in a real Kiro IDE | works on a company laptop |
 | Maven of IntelliJ IDEA with company settings | **open** |
 | Masking against the company standard | **open** |
 | Credits compared with `mask-only` | **open** |
@@ -26,6 +26,8 @@ ktk update
 ktk install -g kiro --terminal
 ktk doctor
 ```
+
+`ktk update` needs a git clone. With a downloaded zip, extract it to a new folder, run `npm install -g .` there, and use `ktk update --refresh` instead of `ktk update`.
 
 Then restart Kiro.
 

@@ -1,6 +1,6 @@
 # Kiro Token Killer (`ktk`)
 
-> **Release candidate 1.0.0-rc.2.** Tested on Windows with five public projects. Confirmed on a company laptop: the hook in Kiro. Not confirmed yet: the terminal setting in Kiro, and lower credits. How to test it, and how to go back: [docs/release-candidate.md](docs/release-candidate.md). Changes: [CHANGELOG.md](CHANGELOG.md).
+> **Release candidate 1.0.0-rc.2.** Tested on Windows with five public projects. Confirmed on a company laptop: the hook and the terminal setting in Kiro. Not confirmed yet: lower credits. How to test it, and how to go back: [docs/release-candidate.md](docs/release-candidate.md). Changes: [CHANGELOG.md](CHANGELOG.md).
 
 ## What it does
 
