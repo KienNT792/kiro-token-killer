@@ -56,9 +56,18 @@ jobs:
           cd demo
           echo ^<project^>^<modelVersion^>4.0.0^</modelVersion^>^<groupId^>d^</groupId^>^<artifactId^>d^</artifactId^>^<version^>1^</version^>^<properties^>^<maven.compiler.release^>17^</maven.compiler.release^>^</properties^>^</project^>> pom.xml
           echo class A { Foo x; }> src\main\java\A.java
+          set tries=0
+          :build
+          set /a tries+=1
           call ktk mvn compile > out.txt
           if not errorlevel 1 exit /b 1
           type out.txt
+          rem A broken connection to Maven Central is not a defect of ktk, so the build is tried up to three times
+          findstr /c:"Could not transfer" out.txt >nul || goto check
+          if %tries% geq 3 goto check
+          ping -n 16 127.0.0.1 >nul
+          goto build
+          :check
           findstr /c:"cannot find symbol" out.txt || exit /b 1
           findstr /c:"class Foo" out.txt || exit /b 1
           findstr /c:"Downloading" out.txt && exit /b 1
