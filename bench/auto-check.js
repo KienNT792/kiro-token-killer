@@ -98,6 +98,8 @@ function auto(args, answer) {
   assert.ok(tasks.filter((t) => t.id.startsWith('java')).length >= 3, 'Java tasks');
   assert.strictEqual(tasks.filter((t) => t.id.startsWith('angular')).length, 5, 'Angular tasks');
   assert.ok(!tasks.some((t) => /Weak|Broken/.test(t.check)));
+  assert.ok(tasks.some((t) => /^npx ng test/.test(t.check)), 'an Angular task with a test');
+  assert.ok(tasks.some((t) => t.check === 'npm run build'), 'an Angular task with the build');
   const results = fs.readFileSync(path.join(root, 'results.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
   assert.deepStrictEqual(results.map((r) => [r.credits, r.success, r.ktkRuns]), [[1.5, true, 1], [2, false, 1]]);
   assert.deepStrictEqual(results.map((r) => r.ktkMode), [['filter'], ['mask-only']]);

@@ -49,10 +49,15 @@ async function auto(args, ab) {
   };
   const prompt = createPrompt();
 
+  let lastOutput = '';
+  const reason = () => lastOutput.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').split(/\r?\n/).filter((l) => l.trim()).slice(-8).map((l) => `      ${l.slice(0, 200)}`).join('\n');
+
   // Ends the whole process tree, because a fault can make a test hang.
   const check = (command, cwd) => new Promise((resolve) => {
-    const child = spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"${ab.command(command)}"`], { cwd, windowsVerbatimArguments: true, stdio: 'ignore', env: ab.env });
+    const child = spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"${ab.command(command)}"`], { cwd, windowsVerbatimArguments: true, stdio: ['ignore', 'pipe', 'pipe'], env: ab.env });
     let late = false;
+    lastOutput = '';
+    for (const s of [child.stdout, child.stderr]) s.on('data', (d) => { lastOutput = (lastOutput + d).slice(-5000); });
     const timer = setTimeout(() => { late = true; spawnSync('taskkill', ['/pid', String(child.pid), '/t', '/f'], { stdio: 'ignore' }); }, 5 * 60 * 1000);
     const end = (code) => { clearTimeout(timer); resolve(late ? 'timeout' : code); };
     child.on('error', () => end(127));
@@ -107,13 +112,21 @@ async function auto(args, ab) {
         return code !== 0 && code !== 'timeout';
       } catch { return false; } finally { fs.writeFileSync(full, original); }
     };
-    const compile = { maven: 'mvn compile', gradle: 'gradlew classes', angular: ['tsconfig.app.json', 'tsconfig.json'].filter((f) => files.includes(f)).map((f) => `npx tsc --noEmit -p ${f}`)[0] }[repo.build];
+    // The build of Angular prints more than the compiler, as in daily work. It can need settings that are missing here.
+    const compilers = { maven: ['mvn compile'], gradle: ['gradlew classes'], angular: [
+      ...((json(path.join(dir, 'package.json')).scripts || {}).build ? ['npm run build'] : []),
+      ...['tsconfig.app.json', 'tsconfig.json'].filter((f) => files.includes(f)).map((f) => `npx tsc --noEmit -p ${f}`).slice(0, 1),
+    ] }[repo.build];
+    let compile = null;
+    for (const c of compilers) {
+      if (await check(c, dir) === 0) { compile = c; break; }
+      say(`  "${c}" does not pass now:\n${reason()}`);
+    }
     // Compile errors are the most frequent fault of an agent, and need no tests.
     const sources = files.filter((f) => (repo.build === 'angular' ? /^src\/.*\.ts$/.test(f) && !/\.spec\.ts$/.test(f) : /(^|\/)src\/main\/java\/.*\.java$/.test(f)));
-    const compiles = Boolean(compile) && await check(compile, dir) === 0;
     let next = 0;
     const addCompileTasks = async (limit) => {
-      for (let tries = 0; compiles && tasks.length < limit && next < sources.length && tries < 20 && Date.now() < deadline; next++) {
+      for (let tries = 0; compile && tasks.length < limit && next < sources.length && tries < 20 && Date.now() < deadline; next++) {
         const main = sources[next];
         const fault = compileFault(read(main));
         if (!fault) continue;
@@ -126,7 +139,7 @@ async function auto(args, ab) {
     let failing = 0;
     for (const p of candidates) {
       if (tasks.length >= wanted || Date.now() > deadline) break;
-      if (await check(p.check, dir) !== 0) { failing++; say(`  skipped ${p.name}: its test does not pass now`); if (failing === 8 && kinds.length === 0) break; continue; }
+      if (await check(p.check, dir) !== 0) { failing++; say(`  skipped ${p.name}: its test does not pass now${failing === 1 ? `:\n${reason()}` : ''}`); if (failing === 8 && kinds.length === 0) break; continue; }
       for (const fault of varied(p.faults, kinds).slice(0, 5)) {
         if (await detects(p, fault, p.check)) { kinds.push(fault.kind); add(p, fault, p.check); break; }
       }
@@ -136,7 +149,7 @@ async function auto(args, ab) {
       await addCompileTasks(wanted);
     }
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
-    if (tasks.length === 0) say(`  no task found. Run this in ${source} to see why the tests do not pass: ${candidates.length ? candidates[0].check : compile}`);
+    if (tasks.length === 0) say(`  no task found. Run this in ${source} to see why the tests do not pass: ${candidates.length ? candidates[0].check : compilers[0]}`);
     else if (tasks.length < wanted) say(`  only ${tasks.length} tasks found`);
     return tasks;
   }

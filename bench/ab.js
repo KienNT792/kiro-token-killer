@@ -216,7 +216,7 @@ function main([command, ...args]) {
   const load = () => { if (fs.existsSync(LOCAL)) tasks = parseTasks(fs.readFileSync(LOCAL, 'utf8'), LOCAL); };
   load();
   const report = () => reportLines(results()).join('\n');
-  if (command === 'auto') return require('./auto').auto(args, { ROOT, LOCAL, MODES, env: ENV, say, git, command: viaKtk, cache, copy, edit, start, results, order, report, load, finish, dropLast });
+  if (command === 'auto') return require('./auto').auto(args, { ROOT, LOCAL, env: ENV, say, git, command: viaKtk, cache, copy, edit, start, results, order, report, load, finish, dropLast });
   if (command === 'plan') return plan();
   if (command === 'start' && args.length === 2) { start(...args); return 0; }
   if (command === 'finish' && args.length === 1) { finish(Number(args[0].replace(',', '.'))); return 0; }
