@@ -12,8 +12,8 @@ jobs:
       - shell: cmd
         run: |
           cd exp
-          npm init -y >nul
-          npm install --no-audit --no-fund @vscode/test-electron >nul
+          call npm init -y >nul
+          call npm install --no-audit --no-fund @vscode/test-electron >nul
           set PROBE_OUT=%CD%\out.txt
           node run.js stable 1.105.1 >log.txt 2>&1
           echo ==== RESULT
