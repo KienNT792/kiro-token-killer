@@ -195,6 +195,14 @@ test('ktk accepts wrappers and runs unknown tools unfiltered', windows, () => {
   assert.match(run('set', 'x').stderr, /set not found on PATH; run commands of cmd\.exe/);
 });
 
+test('ktk done keeps the exit code of the command', windows, () => {
+  const bin = tmp();
+  fs.writeFileSync(path.join(bin, 'ktk.cmd'), `@"${process.execPath}" "${BIN}" %*\r\n`);
+  // Through stdin, because %^errorlevel% is meant for the command line of a terminal.
+  const r = spawnSync(process.env.ComSpec, ['/d', '/q'], { input: `cd /d "${bin}"\r\nktk mark & node -e "process.exit(7)" & call ktk done %^errorlevel%\r\necho code=%errorlevel%\r\nexit /b 0\r\n`, encoding: 'utf8' });
+  assert.match(r.stdout, /code=7/);
+});
+
 test('the commands of the hook work in cmd.exe', windows, () => {
   const dir = path.join(tmp(), 'my api');
   fs.mkdirSync(dir);

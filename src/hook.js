@@ -18,14 +18,18 @@ function moveFolder(command, toolInput, root) {
   return { command: `cd /d "${folder}" && ${command}`, input };
 }
 
-// ktk itself reports start and end of a command. Everything else, and several commands in one line, need "ktk mark".
+// ktk itself reports start and end of a command. Everything else, and several commands in one line, are put between
+// "ktk mark" and "ktk done". The text %^errorlevel% becomes the exit code of the command, because "call" reads it again.
+const END = ' & call ktk done %^errorlevel%';
 function addMarks(command) {
   if (/^ktk mark\b/.test(command) || /[\r\n]/.test(command)) return command;
   const parts = split(command);
-  if (!parts) return `ktk mark & ${command}`;
+  // After "for" and "if", the added text would belong to their body.
+  const end = /(^|[&|(])\s*(for|if)\s/i.test(command) || /\^$/.test(command) ? '' : END;
+  if (!parts) return `ktk mark & ${command}${end}`;
   const main = parts.filter((p, i) => i % 2 === 0 && p.trim() && !isCd(p));
   if (main.length === 1 && /^\s*ktk\s/.test(main[0]) && !isCd(parts[parts.length - 1])) return command;
-  return `ktk mark & ${parts.map((p, i) => (i % 2 === 0 ? p.replace(/^(\s*)ktk (?!--part )/, '$1ktk --part ') : p)).join('')}`;
+  return `ktk mark & ${parts.map((p, i) => (i % 2 === 0 ? p.replace(/^(\s*)ktk (?!--part )/, '$1ktk --part ') : p)).join('')}${end}`;
 }
 
 // Pure function: hook payload text in, process result out. log() receives one diagnostic line.

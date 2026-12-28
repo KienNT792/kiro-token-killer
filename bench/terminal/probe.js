@@ -15,11 +15,11 @@ exports.run = async () => {
   fs.writeFileSync(path.join(dir, 'node_modules', '.bin', 'jest.cmd'), slow('jest', 5));
   fs.writeFileSync(path.join(dir, 'gradlew.bat'), slow('gradle done', 0));
   fs.writeFileSync(path.join(dir, 'a.txt'), Array.from({ length: 200 }, (_, i) => `needle ${i}`).join('\r\n'));
-  // [command as the agent sends it, expected text, exit code or undefined when Kiro cannot know it]
+  // [command as the agent sends it, expected text, exit code]
   const cases = [
     ['grep -rn needle .', 'needle 199', 0], ['npx jest a.test.js', 'jest', 5], ['ktk npx jest a.test.js', 'jest', 5], ['gradlew test', 'gradle done', 0],
-    ['node -p 6*7', '42'], ['echo quick', 'quick'], ['ktk --version', '1.0.0', 0], ['git --version', 'git version'], ['ktk git --version', 'git version', 0], ['type a.txt', 'needle 199', 0], ['ktk grep -rn nothing .', '', 1],
-    ['node -e "setTimeout(()=>console.log(\'late output\'),3000)"', 'late output'], ['gradlew test && npx jest', 'jest'], [`cd "${dir}"; type a.txt | findstr 199`, 'needle 199'],
+    ['node -p 6*7', '42', 0], ['echo quick', 'quick', 0], ['node -e "process.exit(7)"', '', 7], ['ktk --version', '1.0.0', 0], ['git --version', 'git version', 0], ['ktk git --version', 'git version', 0], ['type a.txt', 'needle 199', 0], ['ktk grep -rn nothing .', '', 1],
+    ['node -e "setTimeout(()=>console.log(\'late output\'),3000)"', 'late output', 0], ['gradlew test && npx jest', 'jest', 5], [`cd "${dir}"; type a.txt | findstr 199`, 'needle 199', 0],
   ];
   // The editor process keeps its own APPDATA; the hook must see the one with the Kiro settings.
   const ask = (command) => {
