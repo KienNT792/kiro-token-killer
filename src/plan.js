@@ -63,10 +63,13 @@ function nodeTool(name, args, tools) {
   return exe ? { exe, args } : { exe: tools.path('npx'), args: [name, ...args] };
 }
 
-// Skips the same folders as rg, unless the search names one of them.
+// Folders that never contain source code. "target" and "build" are not here: they can be Java packages.
+const NEVER_SOURCE = ['.git', 'node_modules', '.gradle', '.angular', '__pycache__', '.venv'];
+
+// Skips these folders, unless the search names them.
 function grepExcludes(args) {
-  if (args.some((a) => /(^|[\\/])(\.git|node_modules)([\\/]|$)/.test(a))) return [];
-  return ['--exclude-dir=.git', '--exclude-dir=node_modules'];
+  const named = args.flatMap((a) => a.split(/[\\/]/));
+  return NEVER_SOURCE.filter((dir) => !named.includes(dir)).map((dir) => `--exclude-dir=${dir}`);
 }
 
 // grep -l, grep -rl, rg -l and similar print file names only.

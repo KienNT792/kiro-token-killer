@@ -68,3 +68,22 @@ jobs:
       - name: Every fault of the A/B tasks is found by its check
         shell: cmd
         run: node bench/ab.js verify
+  terminal:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Command Prompt reports output and exit codes
+        shell: cmd
+        run: |
+          call npm install -g .
+          cd bench\terminal
+          call npm install --no-save --no-audit --no-fund @vscode/test-electron
+          node run.js stable 1.105.1 > log.txt 2>&1
+          set RESULT=%ERRORLEVEL%
+          findstr /b /c:"RESULT" /c:"ok " /c:"DEFECT" /c:"the terminal" /c:"changed" /c:"wrote" /c:"no result" /c:"ktk:" log.txt
+          findstr /c:" complete" log.txt
+          exit /b %RESULT%

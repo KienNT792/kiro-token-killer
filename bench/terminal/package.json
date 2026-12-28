@@ -1,0 +1,1 @@
+{ "name": "ktk-terminal-probe", "publisher": "ktk", "version": "0.0.1", "private": true, "engines": { "vscode": "^1.93.0" }, "main": "./probe.js", "activationEvents": [] }

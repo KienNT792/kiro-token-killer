@@ -41,7 +41,8 @@ function loadConfig(ctx) {
     process.stderr.write(`ktk: ignoring mode "${mode}"; use "filter" or "mask-only"\n`);
     mode = 'filter';
   }
-  return { java, mode, maven: user.maven || {}, jdks: user.jdks || {} };
+  const shell = ['cmd', 'other'].includes(user.shell) ? user.shell : null;
+  return { java, mode, shell, maven: user.maven || {}, jdks: user.jdks || {} };
 }
 
 const pathDirs = (ctx) => (ctx.env.PATH || ctx.env.Path || '').split(path.delimiter)

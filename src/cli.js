@@ -18,7 +18,8 @@ const HELP = `ktk - Kiro Token Killer
   ktk gain                   show estimated savings, or with --recovery how often output was fetched again
   ktk hook [--deny]          used by Kiro, reads JSON from stdin
 
-install options: --deny (block instead of rewrite), --dry-run (write nothing)
+install options: --deny (block instead of rewrite), --dry-run (write nothing),
+  --terminal (with -g: let Command Prompt in Kiro report when a command has ended)
 uninstall options: --dry-run (remove nothing)
 update options: --check (only show what is new), --refresh (only refresh every setup)
 
@@ -44,22 +45,22 @@ function flags(args, allowed) {
 }
 
 const SETUP_USAGE = {
-  install: 'usage: ktk install [-g] kiro [--deny] [--dry-run]',
+  install: 'usage: ktk install [-g] kiro [--deny] [--dry-run], or ktk install -g kiro --terminal [--dry-run]',
   uninstall: 'usage: ktk uninstall [-g] kiro [--dry-run], or ktk uninstall --all [--dry-run]',
 };
 
 function setup(action, args, ctx) {
   const { install, uninstall, uninstallAll } = require('./setup');
-  const has = flags(args.filter((a) => a !== 'kiro'), ['-g', '--global', '--dry-run', action === 'install' ? '--deny' : '--all']);
+  const has = flags(args.filter((a) => a !== 'kiro'), ['-g', '--global', '--dry-run', ...(action === 'install' ? ['--deny', '--terminal'] : ['--all'])]);
   const targets = args.filter((a) => a === 'kiro').length;
-  const options = { global: has('-g') || has('--global'), deny: has('--deny'), dryRun: has('--dry-run') };
+  const options = { global: has('-g') || has('--global'), deny: has('--deny'), dryRun: has('--dry-run'), terminal: has('--terminal') };
   const log = (line) => process.stdout.write(`${line}\n`);
   if (has('--all')) {
     if (targets > 0 || options.global) throw new Error(SETUP_USAGE.uninstall);
     uninstallAll(ctx, options, log);
     return 0;
   }
-  if (targets !== 1) throw new Error(SETUP_USAGE[action]);
+  if (targets !== 1 || (options.terminal && !options.global)) throw new Error(SETUP_USAGE[action]);
   if (action === 'install') install(ctx, path.resolve(__dirname, '..', 'bin', 'ktk.js'), options, log);
   else uninstall(ctx, options, log);
   return 0;
@@ -86,14 +87,39 @@ async function hook(args, ctx) {
     const { debugLog } = require('./store');
     const input = await readStdin();
     if (ctx.env.KTK_DEBUG === '1') debugLog(ctx, safe(ctx, input));
-    const res = handleHook(input, { deny: args.includes('--deny'), disabled: ctx.env.KTK_DISABLED === '1', log: (t) => debugLog(ctx, t) });
+    const { kiroTerminal } = require('./terminal');
+    const { loadConfig } = require('./context');
+    const terminal = (cwd) => kiroTerminal({ ...ctx, cwd: cwd || ctx.cwd }, loadConfig(ctx));
+    const res = handleHook(input, {
+      terminal, deny: args.includes('--deny'), disabled: ctx.env.KTK_DISABLED === '1', log: (t) => debugLog(ctx, t) });
     process.stdout.write(res.stdout);
     process.stderr.write(res.stderr);
     return res.code;
   } catch { return 0; } // a bug in ktk must never block Kiro
 }
 
+// Runs one command and reports its start and end to Kiro, see terminal.js.
+// "--part": the command is one of several in a line, so the line as a whole is reported by "ktk mark".
 async function main(argv, ctx = createContext()) {
+  const { sendsMarks, OUTPUT_STARTS, finished } = require('./terminal');
+  const part = argv[0] === '--part';
+  const marks = !part && argv[0] !== 'hook' && sendsMarks(ctx.env, process.stdout.isTTY);
+  if (marks) process.stdout.write(OUTPUT_STARTS);
+  if (argv[0] === 'mark') return 0;
+  const code = await dispatch(part ? argv.slice(1) : argv, ctx);
+  if (marks) process.stdout.write(finished(code));
+  return code;
+}
+
+// "ktk npx jest" is "ktk jest". Commands without a filter run unfiltered, because an error would only cost a turn.
+function runTool(argv, ctx) {
+  const { toolName } = require('./rewrite');
+  const { run, raw } = require('./run');
+  const { name, used, known } = toolName(argv);
+  return known ? run(name, argv.slice(used), ctx) : raw(argv, ctx);
+}
+
+async function dispatch(argv, ctx) {
   const [cmd, ...args] = argv;
   const print = (lines) => { process.stdout.write(`${lines.join('\n')}\n`); return 0; };
   if (cmd === 'hook') return hook(args, ctx);
@@ -109,7 +135,7 @@ async function main(argv, ctx = createContext()) {
       case 'update': return update(args, ctx);
       case 'show': return require('./run').show(args, ctx);
       case 'raw': return await require('./run').raw(args, ctx);
-      default: return await require('./run').run(cmd, args, ctx);
+      default: return await runTool(argv, ctx);
     }
   } catch (e) {
     process.stderr.write(`ktk: ${/masking\.json/.test(e.message) ? e.message : safe(ctx, e.message)}\n`);

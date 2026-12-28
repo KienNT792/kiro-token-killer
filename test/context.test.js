@@ -40,7 +40,7 @@ test('project configuration can only set java and mode', () => {
   const ctx = context();
   put(path.join(ctx.dataDir, 'config.json'), '\uFEFF{"java":17,"maven":{"settings":"s"}}');
   put(path.join(ctx.cwd, '.ktk.json'), '{"java":"8","mode":"mask-only","maven":{"home":"evil"}}');
-  assert.deepStrictEqual(loadConfig(ctx), { java: 8, mode: 'mask-only', maven: { settings: 's' }, jdks: {} });
+  assert.deepStrictEqual(loadConfig(ctx), { java: 8, mode: 'mask-only', shell: null, maven: { settings: 's' }, jdks: {} });
   put(path.join(ctx.cwd, '.ktk.json'), '{"mode":"off"}');
   assert.strictEqual(loadConfig(ctx).mode, 'filter');
 });

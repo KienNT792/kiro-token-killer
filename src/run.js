@@ -1,14 +1,16 @@
 'use strict';
 const crypto = require('crypto');
+const path = require('path');
 const { clean, toLines } = require('./text');
 const { FILTERS } = require('./filters');
 const { launch, Collector } = require('./spawn');
-const { loadConfig, which } = require('./context');
+const { loadConfig, which, isFile } = require('./context');
 const { createTools } = require('./tools');
 const { plan } = require('./plan');
 const { createMasker, LineMasker, notice, withNotice } = require('./mask');
 const { saveOutput, readOutput, pruneOutputs, recordStats } = require('./store');
 const native = require('./native');
+const { losesOutput } = require('./terminal');
 
 // The last line tells the agent how to get what is missing.
 function hint(id, { hidden = [], full = [] }, noiseRemoved) {
@@ -47,6 +49,7 @@ function compose(raw, code, filterName, args, save) {
   return `${res.text}\n${hint(save(res.truncated ? res.full : null, res.isTree, noiseRemoved), res, noiseRemoved)}`;
 }
 
+const SLOW = '[ktk: still running. In this terminal Kiro stops reading after one second, so the result can be missing. Do not repeat the command. Tell the user to run "ktk doctor"]';
 const GRACE = 1000; // milliseconds without output after the tool has ended
 
 // Resolves to { code, buffer }. Never rejects. In live mode the output is masked and printed line by line.
@@ -57,15 +60,19 @@ function execute(spec, ctx, masker) {
     const live = spec.live ? [process.stdout, process.stderr].map((s) => new LineMasker(masker, (t) => s.write(t), counts)) : [];
     const child = launch(spec.exe, spec.args, {
       cwd: ctx.cwd,
-      env: { ...ctx.env, ...spec.env },
+      // Tools that start cmd.exe must not print the marks of our prompt.
+      env: { ...ctx.env, ...(/\]633;/.test(ctx.env.PROMPT || '') ? { PROMPT: '$P$G' } : {}), ...spec.env },
       stdio: [spec.live ? 'inherit' : 'ignore', 'pipe', 'pipe'],
     });
     let done = false;
     let lastData = 0;
     let timer = null;
+    // Better than an empty result: the agent learns that the command works.
+    const slow = !spec.live && losesOutput(ctx.env, process.stdout.isTTY) && setTimeout(() => process.stdout.write(`${SLOW}\n`), 700);
     const end = (code) => {
       if (done) return;
       done = true;
+      clearTimeout(slow);
       clearTimeout(timer); // a waiting timer would delay the end of ktk
       for (const l of live) l.end();
       if (notice(counts)) process.stdout.write(`${notice(counts)}\n`);
@@ -125,8 +132,9 @@ async function run(name, args, ctx) {
 
 async function raw(args, ctx) {
   if (args.length === 0) throw new Error('usage: ktk raw <command> [args]');
-  const exe = which(ctx, args[0]);
-  if (!exe) throw new Error(`${args[0]} not found on PATH`);
+  const file = path.resolve(ctx.cwd, args[0]);
+  const exe = /[\\/]/.test(args[0]) && isFile(file) ? file : which(ctx, args[0].replace(/\.(exe|cmd|bat)$/i, ''));
+  if (!exe) throw new Error(`${args[0]} not found on PATH; run commands of cmd.exe, such as echo or set, without ktk`);
   recordStats(ctx, { t: Date.now(), cmd: 'raw', rawBytes: 0, outBytes: 0, key: runKey(ctx, args[0], args.slice(1)) });
   return (await execute({ exe, args: args.slice(1), live: true }, ctx, createMasker(ctx))).code;
 }

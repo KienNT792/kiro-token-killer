@@ -178,3 +178,45 @@ test('the mode "mask-only" prints everything and only masks', () => {
   const r = spawnSync(process.execPath, [BIN, 'cat', 'big.log'], { cwd: dir, encoding: 'utf8', env: { ...process.env, KTK_HOME: tmp() } });
   assert.strictEqual(r.stdout, `${Array.from({ length: 500 }, (_, i) => `row ${i}`).join('\n')}\npassword=[MASKED:password]\n[ktk: masked password x1]\n`);
 });
+
+test('ktk accepts wrappers and runs unknown tools unfiltered', windows, () => {
+  const dir = tmp();
+  const run = (...args) => spawnSync(process.execPath, [BIN, ...args], { cwd: dir, encoding: 'utf8', env: { ...process.env, KTK_HOME: home } });
+  fs.mkdirSync(path.join(dir, 'node_modules', '.bin'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'node_modules', '.bin', 'jest.cmd'), '@echo jest %*\r\n@exit /b 5\r\n');
+  for (const args of [['npx', 'jest', 'a.test.js'], ['npx', '--yes', 'jest', 'a.test.js'], ['--part', 'npx', 'jest', 'a.test.js']]) {
+    const r = run(...args);
+    assert.strictEqual(r.status, 5, r.stderr);
+    assert.match(r.stdout, /jest "?a\.test\.js/);
+  }
+  const node = run('node', '-e', "console.log('pwd=abc1');process.exit(4)");
+  assert.strictEqual(node.status, 4);
+  assert.match(node.stdout, /pwd=\[MASKED:password\]/);
+  assert.match(run('echo', 'x').stderr, /echo not found on PATH; run commands of cmd\.exe/);
+});
+
+test('the commands of the hook work in cmd.exe', windows, () => {
+  const dir = path.join(tmp(), 'my api');
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'found it\r\n');
+  const appData = tmp();
+  fs.mkdirSync(path.join(appData, 'Kiro', 'User'), { recursive: true });
+  fs.writeFileSync(path.join(appData, 'Kiro', 'User', 'settings.json'), '{"terminal.integrated.defaultProfile.windows":"Command Prompt"}');
+  const env = { ...process.env, KTK_HOME: tmp(), APPDATA: appData };
+  const install = spawnSync(process.execPath, [BIN, 'install', '-g', 'kiro', '--terminal'], { encoding: 'utf8', env: { ...env, USERPROFILE: tmp() } });
+  assert.strictEqual(install.status, 0, install.stderr);
+  const bin = tmp();
+  fs.writeFileSync(path.join(bin, 'ktk.cmd'), `@"${process.execPath}" "${BIN}" %*\r\n`);
+  env[Object.keys(env).find((k) => k.toUpperCase() === 'PATH')] = `${bin};${process.env.PATH}`;
+  const ask = (command) => {
+    const hook = spawnSync(process.execPath, [BIN, 'hook'], { input: JSON.stringify({ cwd: 'C:\\', tool_input: { command, cwd: dir } }), encoding: 'utf8', env });
+    const input = JSON.parse(hook.stdout).hookSpecificOutput.updatedInput;
+    assert.strictEqual('cwd' in input, false);
+    return spawnSync(process.env.ComSpec, ['/d', '/s', '/c', `"${input.command}"`], { cwd: 'C:\\', env, encoding: 'utf8', windowsVerbatimArguments: true });
+  };
+  assert.match(ask('type a.txt').stdout, /found it/);
+  assert.match(ask('grep -rn found .').stdout, /a\.txt/);
+  const several = ask('type a.txt && node -e "process.exit(6)"');
+  assert.match(several.stdout, /found it/);
+  assert.strictEqual(several.status, 6);
+});

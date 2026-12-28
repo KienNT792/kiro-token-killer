@@ -4,6 +4,16 @@ const { loadConfig, which, gitRoot, isFile } = require('./context');
 const { findMaven, findJdks, requiredJava } = require('./java');
 const { readStats } = require('./store');
 const { createMasker } = require('./mask');
+const { kiroTerminal, sendsMarks, losesOutput } = require('./terminal');
+
+// Only a process inside the terminal can see whether Kiro applied the setting.
+function terminalState(ctx, cfg, isTTY = process.stdout.isTTY) {
+  const { cmd, marks, name } = kiroTerminal(ctx, cfg);
+  if (!cmd) return `${name || 'default'} (not Command Prompt)`;
+  if (!marks) return 'Command Prompt, LOSES OUTPUT after one second; run "ktk install -g kiro --terminal"';
+  if (losesOutput(ctx.env, isTTY)) return 'Command Prompt, setting not active yet; restart Kiro';
+  return `Command Prompt, reports the end of commands${sendsMarks(ctx.env, isTTY) ? ' (active here)' : ''}`;
+}
 
 function doctorLines(ctx) {
   const cfg = loadConfig(ctx);
@@ -20,6 +30,7 @@ function doctorLines(ctx) {
     ['JAVA_HOME', ctx.env.JAVA_HOME], ['jdks', jdks], ['project java', cfg.java || requiredJava(ctx.cwd)],
     ['hook (project)', hookIn(ctx.cwd)],
     ['hook (global)', hookIn(ctx.home)],
+    ['kiro terminal', terminalState(ctx, cfg)],
     ['mode', cfg.mode], ['masking', masking],
     ['ktk on PATH', which(ctx, 'ktk')],
   ];

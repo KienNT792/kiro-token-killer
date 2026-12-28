@@ -1,13 +1,15 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
+const { kiroTerminal, addSetting, removeSetting, changeSettings } = require('./terminal');
+const { loadConfig } = require('./context');
 
 const STEERING = `---
 inclusion: always
 ---
 # Kiro Token Killer (ktk)
 
-- The shell is cmd.exe. Use cmd syntax. Never run powershell, pwsh or .ps1 files: company policy blocks them.
+- The shell is cmd.exe. Use cmd syntax: join commands with \`&&\`, never with \`;\`, and change the folder with \`cd /d\`. Never run powershell, pwsh or .ps1 files: company policy blocks them.
 - Start these commands with \`ktk\`: git status, git diff, git log, git show, mvn, gradle, npm test, npm run build, npm run lint, ng build, ng lint, pytest, tsc, eslint.
 - To list files by name use \`ktk dir /s /b <folder>\\<pattern>\`. The output is a tree: each folder is printed once, and its content is indented below it. Join the lines to get the path.
 - To explore files in the shell use \`ktk tree\`, \`ktk grep -rn <text> <folder>\`, \`ktk find <folder> -name <pattern>\` and \`ktk cat <file>\`.
@@ -57,7 +59,7 @@ function writeProjects(ctx, projects) {
   fs.writeFileSync(registryFile(ctx), `${JSON.stringify(projects, null, 2)}\n`);
 }
 
-function install(ctx, scriptPath, { global, deny, dryRun }, log) {
+function install(ctx, scriptPath, { global, deny, dryRun, terminal = false }, log) {
   const root = global ? ctx.home : ctx.cwd;
   const plan = FILES.map((f) => ({ file: path.join(root, '.kiro', f.rel), marker: f.marker, content: f.content(scriptPath, deny) }));
   for (const { file, marker } of plan) {
@@ -75,6 +77,12 @@ function install(ctx, scriptPath, { global, deny, dryRun }, log) {
     const projects = readProjects(ctx);
     if (!projects.includes(root)) writeProjects(ctx, [...projects, root]);
   }
+  const { cmd, marks } = kiroTerminal(ctx, loadConfig(ctx));
+  if (terminal) {
+    if (!cmd) throw new Error('Kiro does not use Command Prompt; first run "Terminal: Select Default Profile" in Kiro and select Command Prompt');
+    if (changeSettings(ctx, addSetting, dryRun, log)) log('restart Kiro to use the changed terminal');
+    else log('unchanged Kiro terminal setting');
+  } else if (cmd && !marks) log('Command Prompt in Kiro loses the output of commands longer than one second; fix it with: ktk install -g kiro --terminal');
 }
 
 // Rewrites every existing setup with the current content. Keeps the --deny option of each setup.
@@ -110,9 +118,16 @@ function removeFrom(root, dryRun, log) {
   return found;
 }
 
+// A missing or unreadable settings file must not stop the removal of the other files.
+function removeTerminal(ctx, dryRun, log) {
+  try { return changeSettings(ctx, removeSetting, dryRun, log); } catch { return false; }
+}
+
 function uninstall(ctx, { global, dryRun }, log) {
   const root = global ? ctx.home : ctx.cwd;
-  if (removeFrom(root, dryRun, log) === 0) log(`nothing to remove in ${path.join(root, '.kiro')}`);
+  const found = removeFrom(root, dryRun, log);
+  const changed = global && removeTerminal(ctx, dryRun, log);
+  if (found === 0 && !changed) log(`nothing to remove in ${path.join(root, '.kiro')}`);
   if (!global && !dryRun) {
     const projects = readProjects(ctx);
     if (projects.includes(root)) writeProjects(ctx, projects.filter((p) => p !== root));
@@ -121,6 +136,7 @@ function uninstall(ctx, { global, dryRun }, log) {
 
 function uninstallAll(ctx, { dryRun }, log) {
   for (const root of new Set([ctx.home, ctx.cwd, ...readProjects(ctx)])) removeFrom(root, dryRun, log);
+  removeTerminal(ctx, dryRun, log);
   // Delete known files only: KTK_HOME may point to a folder with other content.
   const logs = path.join(ctx.dataDir, 'logs');
   let names = [];

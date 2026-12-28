@@ -105,6 +105,23 @@ const ELIGIBLE = {
   rg: () => true,
 };
 
+// Recognizes the tool behind wrappers such as "npx jest" or "python -m pytest".
+// Returns its name and the number of words that the name replaces.
+function toolName(words) {
+  let used = 1;
+  let name = words[0].toLowerCase().replace(/\.(cmd|bat|exe)$/, '').replace(/\//g, '\\');
+  if (/^\.\\(mvnw|gradlew)$/.test(name)) name = name.slice(2);
+  else if (/\\plugins\\maven\\lib\\maven3\\bin\\mvn$/.test(name)) name = 'mvn'; // Maven bundled with IntelliJ IDEA
+  else if (/^(\.\\)?\.?venv\\scripts\\(python|pytest|mypy|pip)$/.test(name)) name = name.slice(name.lastIndexOf('\\') + 1);
+  if (name === 'npx') {
+    let at = 1;
+    while (/^(-y|--yes|--no|--no-install)$/.test(words[at] || '')) at++;
+    if (NPX_TOOLS.includes(words[at])) { name = words[at]; used = at + 1; }
+  } else if (['python', 'python3', 'py'].includes(name) && words[1] === '-m' && PY_MODULES.includes(words[2])) { name = words[2]; used = 3; }
+  name = { mvnw: 'mvn', gradlew: 'gradle', pip3: 'pip', type: 'cat' }[name] || name;
+  return { name, used, known: Object.prototype.hasOwnProperty.call(ELIGIBLE, name) };
+}
+
 function rewriteSegment(segment) {
   const text = segment.replace(ENDINGS, '$1');
   const tokens = [...text.matchAll(/(?:"[^"]*"|[^\s"])+/g)]
@@ -112,16 +129,9 @@ function rewriteSegment(segment) {
   const first = tokens.length > 1 && tokens[0].value.toLowerCase() === 'call' ? 1 : 0;
   const words = tokens.slice(first).map((t) => t.value);
   if (words.length === 0) return null;
-  let used = 1; // number of words replaced by the tool name
-  let name = words[0].toLowerCase().replace(/\.(cmd|bat|exe)$/, '').replace(/\//g, '\\');
-  if (/^\.\\(mvnw|gradlew)$/.test(name)) name = name.slice(2);
-  else if (/\\plugins\\maven\\lib\\maven3\\bin\\mvn$/.test(name)) name = 'mvn'; // Maven bundled with IntelliJ IDEA
-  else if (/^(\.\\)?\.?venv\\scripts\\(python|pytest|mypy|pip)$/.test(name)) name = name.slice(name.lastIndexOf('\\') + 1);
-  if (name === 'npx' && NPX_TOOLS.includes(words[1])) { name = words[1]; used = 2; }
-  else if (['python', 'python3', 'py'].includes(name) && words[1] === '-m' && PY_MODULES.includes(words[2])) { name = words[2]; used = 3; }
-  name = { mvnw: 'mvn', gradlew: 'gradle', pip3: 'pip', type: 'cat' }[name] || name;
+  const { name, used, known } = toolName(words);
   const args = words.slice(used);
-  if (!Object.prototype.hasOwnProperty.call(ELIGIBLE, name) || !ELIGIBLE[name](args)) return null;
+  if (!known || !ELIGIBLE[name](args)) return null;
   if (BATCH_TOOLS.includes(name) && text.includes('%')) return null;
   if (REPORT_TOOLS.includes(name) ? isJson(args) : /\|/.test(segment.slice(text.length))) return null;
   if (name === 'rg' && args.includes('--json')) return null;
@@ -140,4 +150,4 @@ function rewrite(command) {
   }
   return changed ? parts.join('') : null;
 }
-module.exports = { rewrite, gitSubIndex, npmScope, isWatch };
+module.exports = { rewrite, split, toolName, gitSubIndex, npmScope, isWatch };
