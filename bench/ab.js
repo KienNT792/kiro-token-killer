@@ -33,9 +33,11 @@ const say = (text) => { process.stdout.write(`${text}\n`); };
 const KTK = path.join(__dirname, '..', 'bin', 'ktk.js');
 // Maven runs through ktk without shortening, because ktk finds the Maven of IntelliJ and the right JDK.
 const viaKtk = (command) => command.replace(/^(mvn|gradlew(?:\.bat)?) /, (m, tool) => `"${process.execPath}" "${KTK}" ${tool === 'mvn' ? 'mvn' : 'gradle'} `);
-const ENV = { ...process.env, KTK_DISABLED: '1' };
+// Without the question of the Angular CLI about usage data.
+const ENV = { ...process.env, KTK_DISABLED: '1', NG_CLI_ANALYTICS: 'false' };
 const run = (command, cwd, quiet) => spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"${viaKtk(command)}"`], {
-  cwd, windowsVerbatimArguments: true, stdio: quiet ? 'ignore' : 'inherit', timeout: 20 * 60 * 1000, env: ENV,
+  cwd, windowsVerbatimArguments: true, stdio: ['ignore', ...(quiet ? ['ignore', 'ignore'] : ['inherit', 'inherit'])], // a tool must not wait for the keyboard
+  timeout: 20 * 60 * 1000, env: ENV,
 }).status;
 const git = (cwd, ...args) => {
   const r = spawnSync('git', ['-c', 'core.longpaths=true', '-c', 'core.quotepath=false', '-c', 'core.autocrlf=false', '-c', 'user.name=bench', '-c', 'user.email=bench@example.com', ...args], {

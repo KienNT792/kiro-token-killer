@@ -82,6 +82,8 @@ test('faults are placed in code only, and at one place', () => {
   assert.deepStrictEqual(varied(list).map((m) => m.kind), ['constant', 'comparison', 'negation', 'result', 'result', 'result']);
   assert.strictEqual(varied(list, ['constant', 'comparison'])[0].kind, 'negation');
   assert.deepStrictEqual(compileFault('class A {\n  int f() {\n    return this.total;\n  }\n}'), { kind: 'compile error', from: '    return this.total;', to: '    return this.totla;' });
+  assert.strictEqual(compileFault('class A {\n  int f() {\n    return orders.findAll();\n  }\n}'), null); // the last letters are equal
+  assert.strictEqual(compileFault('class A {\n  int f() {\n    return orders.findById(id);\n  }\n}').to, '    return orders.findBydI(id);');
 });
 
 test('Java tests are paired with their class', () => {

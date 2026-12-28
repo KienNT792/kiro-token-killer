@@ -40,7 +40,13 @@ function projectType(dir) {
 }
 
 async function auto(args, ab) {
-  const { ROOT, LOCAL, MODES, say, git } = ab;
+  const { ROOT, LOCAL, say, git } = ab;
+  // Reads the repository of the user with its own settings, and without refreshing its index.
+  const ask = (folder, ...rest) => {
+    const r = spawnSync('git', rest, { cwd: folder, encoding: 'utf8', maxBuffer: 1 << 28, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } });
+    if (r.status !== 0) throw new Error(`git ${rest[0]} failed in ${folder}: ${r.error ? r.error.message : r.stderr.trim()}`);
+    return r.stdout.trimEnd();
+  };
   const prompt = createPrompt();
 
   // Ends the whole process tree, because a fault can make a test hang.
@@ -56,12 +62,12 @@ async function auto(args, ab) {
   function repository(input) {
     const folder = path.resolve(input.replace(/^"|"$/g, ''));
     if (!fs.existsSync(folder)) throw new Error(`${folder} does not exist`);
-    const top = path.resolve(git(folder, 'rev-parse', '--show-toplevel'));
+    const top = path.resolve(ask(folder, 'rev-parse', '--show-toplevel'));
     if (fs.realpathSync.native(top).toLowerCase() !== fs.realpathSync.native(folder).toLowerCase()) throw new Error(`${folder} is not the root folder of its git repository; use ${top}`);
     const project = projectType(folder);
     if (!project) throw new Error(`${folder} has no pom.xml, gradlew.bat or angular.json in its root folder`);
-    const changed = git(folder, 'status', '--porcelain').split('\n').filter(Boolean).length;
-    say(`\n${folder}\n  ${project.type}${project.build === 'angular' ? ` (Node ${process.version})` : ''}, branch ${git(folder, 'rev-parse', '--abbrev-ref', 'HEAD')}, commit ${git(folder, 'rev-parse', '--short', 'HEAD')}${changed ? `, ${changed} uncommitted files are left out` : ''}`);
+    const changed = ask(folder, 'status', '--porcelain').split('\n').filter(Boolean).length;
+    say(`\n${folder}\n  ${project.type}${project.build === 'angular' ? ` (Node ${process.version})` : ''}, branch ${ask(folder, 'rev-parse', '--abbrev-ref', 'HEAD')}, commit ${ask(folder, 'rev-parse', '--short', 'HEAD')}${changed ? `, ${changed} uncommitted files are left out` : ''}`);
     return { folder, ...project };
   }
 

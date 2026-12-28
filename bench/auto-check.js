@@ -33,6 +33,7 @@ write(java, {
   'api/src/test/java/com/acme/BrokenTest.java': junit('BrokenTest', ['assertEquals(9, new Broken().two(1));']),
 });
 git(java, 'init', '-q', '-b', 'master');
+git(java, 'config', 'core.autocrlf', 'true');
 git(java, 'add', '-A');
 git(java, 'commit', '-q', '-m', 'first');
 git(java, 'checkout', '-q', '-b', 'feature/order-12');

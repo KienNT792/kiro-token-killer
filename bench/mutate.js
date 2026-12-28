@@ -71,9 +71,14 @@ function compileFault(source) {
   const text = source.replace(/\r\n/g, '\n');
   const lines = text.split('\n');
   const usable = codeLines(lines);
-  for (let i = 0; i < lines.length; i++) {
-    const m = usable[i] && /^(\s*(?:return |this\.\w+ = ).*\bthis\.)([a-z]\w{3,})(.*)$/.exec(lines[i]);
-    if (m && text.split(lines[i]).length === 2) return { kind: 'compile error', from: lines[i], to: `${m[1]}${m[2].slice(0, -2)}${m[2].slice(-1)}${m[2].slice(-2, -1)}${m[3]}` };
+  // A field first, otherwise a called method, because many classes do not write "this.".
+  for (const pattern of [/^(\s*(?:return |this\.\w+ = ).*\bthis\.)([a-z]\w{3,})(.*)$/, /^([^"'`]*\b[a-z]\w*\.)([a-z]\w{4,})(\([^"'`]*;\s*)$/]) {
+    for (let i = 0; i < lines.length; i++) {
+      const m = usable[i] && pattern.exec(lines[i]);
+      if (!m || text.split(lines[i]).length !== 2) continue;
+      const wrong = m[2].slice(0, -2) + m[2].slice(-1) + m[2].slice(-2, -1);
+      if (wrong !== m[2]) return { kind: 'compile error', from: lines[i], to: m[1] + wrong + m[3] };
+    }
   }
   return null;
 }
