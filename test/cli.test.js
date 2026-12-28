@@ -192,7 +192,7 @@ test('ktk accepts wrappers and runs unknown tools unfiltered', windows, () => {
   const node = run('node', '-e', "console.log('pwd=abc1');process.exit(4)");
   assert.strictEqual(node.status, 4);
   assert.match(node.stdout, /pwd=\[MASKED:password\]/);
-  assert.match(run('echo', 'x').stderr, /echo not found on PATH; run commands of cmd\.exe/);
+  assert.match(run('set', 'x').stderr, /set not found on PATH; run commands of cmd\.exe/);
 });
 
 test('the commands of the hook work in cmd.exe', windows, () => {

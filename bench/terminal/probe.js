@@ -18,8 +18,8 @@ exports.run = async () => {
   // [command as the agent sends it, expected text, exit code or undefined when Kiro cannot know it]
   const cases = [
     ['grep -rn needle .', 'needle 199', 0], ['npx jest a.test.js', 'jest', 5], ['ktk npx jest a.test.js', 'jest', 5], ['gradlew test', 'gradle done', 0],
-    ['node -v', process.version.slice(0, 1)], ['type a.txt', 'needle 199', 0], ['ktk grep -rn nothing .', '', 1],
-    ['node -e "setTimeout(()=>console.log(\'late output\'),3000)"', 'late output'], ['gradlew test && npx jest', 'jest'], [`cd "${dir}"; git --version`, 'git version'],
+    ['node -p 6*7', '42'], ['echo quick', 'quick'], ['ktk --version', '1.0.0', 0], ['git --version', 'git version'], ['ktk git --version', 'git version', 0], ['type a.txt', 'needle 199', 0], ['ktk grep -rn nothing .', '', 1],
+    ['node -e "setTimeout(()=>console.log(\'late output\'),3000)"', 'late output'], ['gradlew test && npx jest', 'jest'], [`cd "${dir}"; type a.txt | findstr 199`, 'needle 199'],
   ];
   // The editor process keeps its own APPDATA; the hook must see the one with the Kiro settings.
   const ask = (command) => {
@@ -32,7 +32,7 @@ exports.run = async () => {
   if (!terminal.shellIntegration) { log('the terminal does not report the end of commands'); throw new Error('no shell integration'); }
   await sleep(500);
   let bad = 0;
-  for (let round = 0; round < 3; round++) {
+  for (let round = 0; round < 5; round++) {
     for (const [typed, text, code] of cases) {
       const command = ask(typed);
       let end = null;
@@ -50,6 +50,6 @@ exports.run = async () => {
       if (round === 0 || !ok) log(`${ok ? 'ok    ' : 'DEFECT'} ${typed.slice(0, 50)} => ${command.replace(dir, '<dir>')} | ${end ? `${end.ms} ms, exit code ${end.code}` : 'no end'}${ok ? '' : ` | ${JSON.stringify(visible.slice(0, 300))}`}`);
     }
   }
-  log(`${cases.length * 3 - bad} of ${cases.length * 3} complete`);
+  log(`${cases.length * 5 - bad} of ${cases.length * 5} complete`);
   if (bad) throw new Error(`${bad} defects`);
 };

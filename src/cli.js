@@ -105,7 +105,11 @@ async function main(argv, ctx = createContext()) {
   const part = argv[0] === '--part';
   const marks = !part && argv[0] !== 'hook' && sendsMarks(ctx.env, process.stdout.isTTY);
   if (marks) process.stdout.write(OUTPUT_STARTS);
-  if (argv[0] === 'mark') return 0;
+  if (argv[0] === 'mark') {
+    // Kiro needs a moment to start listening. The output of a very fast command would be lost.
+    if (marks) await new Promise((r) => setTimeout(r, 100));
+    return 0;
+  }
   const code = await dispatch(part ? argv.slice(1) : argv, ctx);
   if (marks) process.stdout.write(finished(code));
   return code;
