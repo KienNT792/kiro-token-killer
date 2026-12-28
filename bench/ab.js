@@ -6,7 +6,8 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const repos = require('./cases');
-const tasks = require('./tasks');
+const builtIn = require('./tasks');
+const { parseTasks, edit, isTest } = require('./local');
 const { createContext } = require('../src/context');
 const { readStats } = require('../src/store');
 const { countRecovery } = require('../src/report');
@@ -15,27 +16,30 @@ const ROOT = process.env.KTK_AB || path.join(os.homedir(), 'ktk-ab');
 const RESULTS = path.join(ROOT, 'results.jsonl');
 const CURRENT = path.join(ROOT, 'current.json');
 const MODES = ['filter', 'mask-only'];
-const USAGE = `usage:
+// Tasks of this machine replace the built-in ones, because a comparison must not mix both.
+const LOCAL = path.join(ROOT, 'tasks.json');
+let tasks = builtIn;
+const usage = () => `usage:
   node bench/ab.js plan                          order of all runs
   node bench/ab.js start <task> <mode>           prepare a folder and print the prompt
   node bench/ab.js finish <credits>              check the result and store it
   node bench/ab.js report                        compare both modes
   node bench/ab.js verify [task]                 prove that every fault is found by its check
-tasks: ${tasks.map((t) => t.id).join(' ')}
+tasks from ${tasks === builtIn ? 'bench/tasks.js' : LOCAL}: ${tasks.map((t) => t.id).join(' ')}
 modes: ${MODES.join(' ')}`;
 
 const say = (text) => process.stdout.write(`${text}\n`);
 const KTK = path.join(__dirname, '..', 'bin', 'ktk.js');
 // Maven runs through ktk without shortening, because ktk finds the Maven of IntelliJ and the right JDK.
-const run = (command, cwd, quiet) => spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"${command.replace(/^mvn /, `"${process.execPath}" "${KTK}" mvn `)}"`], {
+const run = (command, cwd, quiet) => spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"${command.replace(/^(mvn|gradlew(?:\.bat)?) /, (m, tool) => `"${process.execPath}" "${KTK}" ${tool === 'mvn' ? 'mvn' : 'gradle'} `)}"`], {
   cwd, windowsVerbatimArguments: true, stdio: quiet ? 'ignore' : 'inherit', timeout: 20 * 60 * 1000, env: { ...process.env, KTK_DISABLED: '1' },
 }).status;
 const git = (cwd, ...args) => {
-  const r = spawnSync('git', ['-c', 'core.longpaths=true', '-c', 'core.autocrlf=false', '-c', 'user.name=bench', '-c', 'user.email=bench@example.com', ...args], {
+  const r = spawnSync('git', ['-c', 'core.longpaths=true', '-c', 'core.quotepath=false', '-c', 'core.autocrlf=false', '-c', 'user.name=bench', '-c', 'user.email=bench@example.com', ...args], {
     cwd, encoding: 'utf8', maxBuffer: 1 << 28, timeout: 10 * 60 * 1000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
   });
   if (r.status !== 0) throw new Error(`git ${args[0]} failed: ${r.error ? r.error.message : r.stderr}`);
-  return r.stdout.trim();
+  return r.stdout.trimEnd(); // a leading space belongs to "git status --porcelain"
 };
 const results = () => { try { return fs.readFileSync(RESULTS, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
 
@@ -61,35 +65,34 @@ function download(repo, dir) {
 }
 
 // One prepared copy of each repository, with its dependencies.
-function cache(name) {
-  const repo = repos.find((r) => r.name === name);
+function cache(task) {
+  const name = task.repo;
+  const repo = task.folder ? task : repos.find((r) => r.name === name);
   const dir = path.join(ROOT, 'cache', name);
   if (fs.existsSync(path.join(dir, '.git', 'ready'))) return dir;
   fs.rmSync(dir, { recursive: true, force: true });
   fs.mkdirSync(dir, { recursive: true });
-  git(dir, 'init', '-q');
-  download(repo, dir);
-  for (const command of repo.setup.filter((c) => !c.startsWith('gradlew'))) if (run(command, dir) !== 0) throw new Error(`setup failed: ${command}`);
+  // Only committed files, and nothing in the original folder changes.
+  if (task.folder) git(ROOT, 'clone', '-q', '--no-hardlinks', task.folder, dir);
+  else { git(dir, 'init', '-q'); download(repo, dir); }
+  for (const command of repo.setup.filter((c) => task.folder || !c.startsWith('gradlew'))) if (run(command, dir) !== 0) throw new Error(`setup failed: ${command}\nin ${dir}`);
   fs.writeFileSync(path.join(dir, '.git', 'ready'), '');
   return dir;
 }
 
 function inject(task, dir) {
   for (const [file, from, to] of task.edits) {
-    const full = path.join(dir, file);
-    const text = fs.readFileSync(full, 'utf8');
-    if (!text.includes(from)) throw new Error(`edit does not apply: ${file}`);
-    fs.writeFileSync(full, text.replace(from, () => to));
+    edit(path.join(dir, file), file, from, to, Boolean(task.folder));
   }
 }
 
-const find = (id) => { const task = tasks.find((t) => t.id === id); if (!task) throw new Error(USAGE); return task; };
+const find = (id) => { const task = tasks.find((t) => t.id === id); if (!task) throw new Error(usage()); return task; };
 
 function start(id, mode) {
   const task = find(id);
-  if (!MODES.includes(mode)) throw new Error(USAGE);
+  if (!MODES.includes(mode)) throw new Error(usage());
   const dir = path.join(ROOT, 'runs', `${id}-${mode}-${Date.now()}`);
-  fs.cpSync(cache(task.repo), dir, { recursive: true });
+  fs.cpSync(cache(task), dir, { recursive: true });
   inject(task, dir);
   // A new history with one commit, so that "git diff" does not reveal the fault.
   fs.rmSync(path.join(dir, '.git'), { recursive: true, force: true });
@@ -103,12 +106,12 @@ function start(id, mode) {
 }
 
 function finish(credits) {
-  if (!(credits >= 0)) throw new Error(USAGE);
+  if (!(credits >= 0)) throw new Error(usage());
   const { id, mode, dir, start: from } = JSON.parse(fs.readFileSync(CURRENT, 'utf8'));
   const task = find(id);
   const until = Date.now();
-  const changed = git(dir, 'status', '--porcelain').split('\n').filter(Boolean).map((l) => l.slice(3));
-  const testsChanged = changed.filter((f) => /(^|\/)src\/test\/|\.spec\.ts$/.test(f));
+  const changed = git(dir, 'status', '--porcelain', '-uall').split('\n').filter(Boolean).map((l) => l.slice(3));
+  const testsChanged = changed.filter(isTest);
   say(`checking: ${task.check}`);
   const passed = run(task.check, dir, true) === 0;
   const stats = readStats(createContext()).filter((r) => r.t >= from && r.t <= until);
@@ -161,7 +164,7 @@ function reportLines(all) {
     `Success not lower:        ${verdict(rate(0) >= rate(1))} (${pct(rate(0)).replace('+', '')} and ${pct(rate(1)).replace('+', '')})`,
     `Fetched again below 5%:   ${verdict(again < 0.05)} (${pct(again).replace('+', '')})`,
     ...(rows.length < tasks.length ? [`Only ${rows.length} of ${tasks.length} tasks are complete.`] : []),
-    'With 10 tasks, only large differences are reliable: p below 0.05 needs 9 of 10 tasks in one direction.',
+    'Only large differences are reliable: p below 0.05 needs 9 of 10 tasks, or 6 of 6, in one direction.',
   ];
 }
 
@@ -178,24 +181,27 @@ function verify(id) {
   for (const task of id ? [find(id)] : tasks) {
     const dir = path.join(ROOT, 'verify');
     fs.rmSync(dir, { recursive: true, force: true });
-    fs.cpSync(cache(task.repo), dir, { recursive: true });
+    fs.cpSync(cache(task), dir, { recursive: true });
     const before = run(task.check, dir, true);
     inject(task, dir);
     const after = run(task.check, dir, true);
     const ok = before === 0 && after !== 0;
     if (!ok) bad++;
     say(`${ok ? 'ok    ' : 'DEFECT'} ${task.id}: exit code ${before} without the fault, ${after} with it`);
+    if (before !== 0) say(`       the check fails without the fault; run it in ${path.join(ROOT, 'cache', task.repo)} to see why: ${task.check}`);
+    else if (!ok) say('       no test finds the fault; choose another edit or another check');
   }
   return bad ? 1 : 0;
 }
 
 function main([command, ...args]) {
+  if (fs.existsSync(LOCAL)) tasks = parseTasks(fs.readFileSync(LOCAL, 'utf8'), LOCAL);
   if (command === 'plan') return plan();
   if (command === 'start' && args.length === 2) return start(...args);
   if (command === 'finish' && args.length === 1) return finish(Number(args[0].replace(',', '.')));
   if (command === 'report') return say(reportLines(results()).join('\n'));
   if (command === 'verify') return verify(args[0]);
-  throw new Error(USAGE);
+  throw new Error(usage());
 }
 if (require.main === module) {
   try { process.exitCode = main(process.argv.slice(2)) || 0; } catch (e) { process.stderr.write(`${e.message}\n`); process.exitCode = 1; }

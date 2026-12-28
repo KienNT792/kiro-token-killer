@@ -97,6 +97,35 @@ jobs:
           node bench\ab.js verify java-1 || exit /b 1
           node bench\ab.js start java-1 filter || exit /b 1
           node bench\ab.js finish 0 || exit /b 1
+      - name: The A/B measurement works with repositories on this machine
+        shell: cmd
+        run: |
+          set KTK_AB=%RUNNER_TEMP%\ab-local
+          set SHOP=%RUNNER_TEMP%\my shop
+          mkdir "%KTK_AB%" "%SHOP%\src\test"
+          cd /d "%SHOP%"
+          echo module.exports = (a, b) =^> a ^> b;> src\more.js
+          echo require('assert').strictEqual(require('../more')(1, 1), false);> src\test\more.js
+          git init -q && git add -A && git -c user.name=a -c user.email=a@example.com commit -qm first || exit /b 1
+          echo secret> untracked.txt
+          cd /d "%GITHUB_WORKSPACE%"
+          node -e "require('fs').writeFileSync(process.env.KTK_AB+'/tasks.json',JSON.stringify([{id:'shop-1',folder:process.env.SHOP,setup:['node --version'],check:'node src/test/more.js',edits:[{file:'src/more.js',from:'a > b',to:'a >= b'}]}]))"
+          node bench\ab.js verify || exit /b 1
+          node bench\ab.js plan
+          node bench\ab.js start shop-1 filter || exit /b 1
+          for /d %%d in ("%KTK_AB%\runs\*") do set RUN=%%d
+          if exist "%RUN%\untracked.txt" exit /b 1
+          rem Changing the test instead of the code must count as a failure
+          echo // nothing> "%RUN%\src\test\more.js"
+          node bench\ab.js finish 1 > finish.txt || exit /b 1
+          type finish.txt
+          findstr /c:"tests were changed: src/test/more.js" finish.txt || exit /b 1
+          node bench\ab.js start shop-1 mask-only || exit /b 1
+          for /d %%d in ("%KTK_AB%\runs\*mask-only*") do set RUN=%%d
+          echo module.exports = (a, b) =^> a ^> b;> "%RUN%\src\more.js"
+          node bench\ab.js finish 2,5 || exit /b 1
+          node bench\ab.js report
+          git -C "%SHOP%" diff --exit-code || exit /b 1
   terminal:
     runs-on: windows-latest
     timeout-minutes: 30
