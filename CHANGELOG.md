@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.0.0-rc.2 (2026-12-28)
+
+Fixes the first test on a company laptop with Kiro IDE and Command Prompt.
+
+### Fixed
+
+- Commands such as `grep` returned no output in Kiro when they took longer than one second. `ktk install -g kiro --terminal` enables end marks in Command Prompt, so that Kiro waits and receives the output and the exit code of every command.
+- Kiro ran `cd "<folder>" ; <command>`, which fails in Command Prompt. The hook changes it to `cd /d "<folder>" && <command>`, also when the agent writes it.
+- `ktk npx jest` failed with "unsupported command". Wrappers such as `npx`, `npx --yes` and `python -m` are accepted, and a command without a filter runs unfiltered.
+
+### Added
+
+- `ktk doctor` shows how Kiro runs commands (`kiro terminal`).
+- A command that runs longer than 0.7 seconds in a terminal without marks prints a notice instead of nothing.
+- Setting `shell` in `config.json`.
+- A test with real terminals of Visual Studio Code, see `bench/terminal`.
+
+### Changed
+
+- `grep` also skips `.gradle`, `.angular`, `__pycache__` and `.venv`.
+
 ## 1.0.0-rc.1 (2026-12-26)
 
 Release candidate. Open points: the hook in a real Kiro IDE and lower credits are not confirmed yet, see [docs/release-candidate.md](docs/release-candidate.md).

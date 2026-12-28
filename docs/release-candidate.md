@@ -1,4 +1,4 @@
-# Testing 1.0.0-rc.1
+# Testing 1.0.0-rc.2
 
 A release candidate has all features of the final version. It becomes 1.0.0 when the open points below are confirmed on a real work machine.
 
@@ -8,7 +8,9 @@ A release candidate has all features of the final version. It becomes 1.0.0 when
 |---|---|
 | Unit tests on Windows with Node.js 18, 22 and 24 | passed |
 | Offline benchmark on five public projects | 43 of 43 cases without a defect, see [results](../bench/RESULTS.md) |
-| Hook in a real Kiro IDE | **open** |
+| Hook in a real Kiro IDE | works on a company laptop with rc.1 |
+| Output and exit codes in terminals of Visual Studio Code | 150 of 150 commands complete |
+| Terminal setting in a real Kiro IDE | **open** |
 | Maven of IntelliJ IDEA with company settings | **open** |
 | Masking against the company standard | **open** |
 | Credits compared with `mask-only` | **open** |
@@ -21,8 +23,11 @@ Do them in this order. A later check only makes sense when the earlier ones pass
 
 ```bat
 ktk update
+ktk install -g kiro --terminal
 ktk doctor
 ```
+
+Then restart Kiro.
 
 For a first installation, follow [Install](../README.md#install) and [Set up Kiro](../README.md#set-up-kiro).
 
@@ -33,16 +38,24 @@ Expected in `ktk doctor`:
 | `git`, `git unix tools`, `npm` | a path |
 | `maven` | a path that ends with `(IntelliJ)` |
 | `jdks` | every JDK that your projects need |
+| `kiro terminal` | `Command Prompt, reports the end of commands` |
 | `mode` | `filter` |
 | `masking` | `on` |
 | `hook (global)` or `hook (project)` | a path in one of both lines, not in both |
 | `ktk on PATH` | a path |
 
-### 2. Hook
+### 2. Hook and terminal
 
-Start a new Kiro session and ask Kiro to run `git status`.
+Ask Kiro to run these commands, one after the other:
 
-- Expected: Kiro runs `ktk git status`.
+| Command | Expected |
+|---|---|
+| `ktk doctor` | the line `kiro terminal` ends with `(active here)` |
+| `git status` | Kiro runs a command that contains `ktk git status` |
+| `node -e "setTimeout(()=>{console.log('late');process.exit(3)},5000)"` | the output `late` after five seconds, and exit code 3 |
+| `grep -rn <text> src` in a large project | the matches |
+| any command in a subfolder of the workspace | the command starts with `cd /d`, not with `cd ... ;` |
+
 - Kiro still runs `git status`: check the Kiro version. Before 1.4.236, run `ktk install -g kiro --deny`. Otherwise read `%USERPROFILE%\.ktk\hook-debug.log`.
 - No message about blocked PowerShell appears.
 
@@ -76,11 +89,12 @@ Write down the `ktk` version (`ktk --version`), the Kiro version, the command an
 
 ## Going back
 
-To version 0.7.0, in the folder of the clone:
+To version 1.0.0-rc.1, in the folder of the clone. The first command removes the terminal setting, which rc.1 does not know:
 
 ```bat
-git checkout 953d820
-ktk update --refresh
+ktk uninstall -g kiro
+git checkout v1.0.0-rc.1
+ktk install -g kiro
 ```
 
 Back to the current version:
@@ -88,7 +102,7 @@ Back to the current version:
 ```bat
 git checkout main
 ktk update
-ktk update --refresh
+ktk install -g kiro --terminal
 ```
 
 To keep `ktk` and only switch off shortening, set `"mode": "mask-only"` in `%USERPROFILE%\.ktk\config.json`. To pause the hook, set the environment variable `KTK_DISABLED=1` and restart Kiro. Start a new Kiro session after each of these changes.

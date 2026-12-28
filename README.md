@@ -1,6 +1,6 @@
 # Kiro Token Killer (`ktk`)
 
-> **Release candidate 1.0.0-rc.1.** Tested on Windows with five public projects. Not confirmed yet: the hook in a real Kiro IDE, and lower credits. How to test it, and how to go back: [docs/release-candidate.md](docs/release-candidate.md). Changes: [CHANGELOG.md](CHANGELOG.md).
+> **Release candidate 1.0.0-rc.2.** Tested on Windows with five public projects. Confirmed on a company laptop: the hook in Kiro. Not confirmed yet: the terminal setting in Kiro, and lower credits. How to test it, and how to go back: [docs/release-candidate.md](docs/release-candidate.md). Changes: [CHANGELOG.md](CHANGELOG.md).
 
 ## What it does
 
@@ -35,24 +35,27 @@ Keep the folder: the installed command and the Kiro hook use it, and `ktk update
 
 ## Set up Kiro
 
-1. Select **Command Prompt** as the default terminal profile in Kiro.
+1. Select **Command Prompt** as the default terminal profile in Kiro (command palette: `Terminal: Select Default Profile`).
 2. Install for all your projects:
 
    ```bat
-   ktk install -g kiro
+   ktk install -g kiro --terminal
    ```
 
-   Or only for one project:
+   `--terminal` changes one Kiro setting. Without it, Kiro loses the output of every command that takes longer than one second, see [Command Prompt in Kiro](#command-prompt-in-kiro).
+
+   Or the hook for one project only:
 
    ```bat
    cd C:\path\to\project
    ktk install kiro
    ```
 
-3. Start a new Kiro session.
+3. Restart Kiro.
 
 | Scope | Files |
 |---|---|
+| Terminal (`--terminal`) | one line in `%APPDATA%\Kiro\User\settings.json` |
 | Global (`-g`) | `%USERPROFILE%\.kiro\hooks\ktk.json`, `%USERPROFILE%\.kiro\steering\ktk.md` |
 | Project | `.kiro\hooks\ktk.json`, `.kiro\steering\ktk.md` |
 
@@ -66,12 +69,13 @@ The generated hook contains your local install path, so do not commit a project'
 
 | Command | Purpose |
 |---|---|
-| `ktk <tool> [args]` | Run a tool and shorten its output |
+| `ktk <tool> [args]` | Run a tool and shorten its output. Also accepts `ktk npx jest` and similar. A command without a filter runs unfiltered |
 | `ktk raw <command> [args]` | Run a command without filtering. Sensitive data is still masked |
 | `ktk show <id> [<from>-<to>]` | Show hidden lines of an earlier output |
 | `ktk show <id> raw [<from>-<to>]` | Show the unfiltered output |
 | `ktk rewrite "<command>"` | Show what the hook would run |
 | `ktk install [-g] kiro [--deny] [--dry-run]` | Set up Kiro for this project, or for all projects with `-g` |
+| `ktk install -g kiro --terminal` | Also make Command Prompt in Kiro report when a command has ended |
 | `ktk uninstall [-g] kiro [--dry-run]` | Remove that setup |
 | `ktk uninstall --all [--dry-run]` | Remove every setup and all `ktk` data |
 | `ktk update [--check \| --refresh]` | Get the newest version and refresh every setup |
@@ -86,6 +90,7 @@ Optional file `%USERPROFILE%\.ktk\config.json`:
 ```json
 {
   "mode": "filter",
+  "shell": "cmd",
   "java": 17,
   "maven": {
     "home": "C:/Program Files/JetBrains/IntelliJ IDEA/plugins/maven/lib/maven3",
@@ -94,6 +99,8 @@ Optional file `%USERPROFILE%\.ktk\config.json`:
   "jdks": { "8": "C:/Java/jdk8", "17": "C:/Java/jdk-17" }
 }
 ```
+
+`shell` is `cmd` or `other`. Leave it out normally: `ktk` reads the default terminal profile from the Kiro settings.
 
 `mode` is `filter` (default) or `mask-only`. In the mode `mask-only`, `ktk` runs the command as typed, prints the complete output and only masks sensitive data.
 
@@ -223,8 +230,28 @@ That is not proven yet. Published measurements of a similar tool found that remo
 
 The folder [`bench`](bench/README.md) contains an offline benchmark on five public projects and an A/B measurement with real Kiro credits. If the credits are not lower for your work, use the mode `mask-only`.
 
+## Command Prompt in Kiro
+
+Kiro has two known problems with Command Prompt, and `ktk` works around both:
+
+| Problem | What `ktk` does |
+|---|---|
+| Kiro reads the output one second after it has sent a command, so longer commands return nothing and exit code -1 ([#11227](https://github.com/kirodotdev/Kiro/issues/11227)) | `ktk install -g kiro --terminal` sets a special `PROMPT` for the terminals of Kiro. It contains invisible marks that tell Kiro when a command has ended. `ktk` adds the start and the exit code |
+| Kiro runs `cd "<folder>" ; <command>`, which is PowerShell syntax and fails ([#8658](https://github.com/kirodotdev/Kiro/issues/8658)) | The hook changes it to `cd /d "<folder>" && <command>` |
+
+Therefore commands in Kiro can look like this. You never type it yourself:
+
+```bat
+ktk mark & cd /d "D:\shop" && node build.js & call ktk done %^errorlevel%
+```
+
+`ktk doctor`, run by the agent in Kiro, shows the state in the line `kiro terminal`. It must end with `(active here)`. If you use a portable Kiro, set `"shell": "cmd"` in `config.json` and add the setting yourself.
+
+The marks are tested with real terminals of Visual Studio Code, on which Kiro is based, see [`bench/terminal`](bench/terminal). To remove the setting, run `ktk uninstall -g kiro`.
+
 ## Troubleshooting
 
+- A command returns nothing in Kiro: ask the agent to run `ktk doctor` and look at `kiro terminal`.
 - The hook does nothing: look at `%USERPROFILE%\.ktk\hook-debug.log`. Set `KTK_DEBUG=1` to log complete payloads.
 - Only stop shortening: set `"mode": "mask-only"` in `config.json`.
 - Turn the hook off: set `KTK_DISABLED=1` and restart Kiro. Tools started with `ktk`, such as `ktk mvn`, then print their complete output, still masked.

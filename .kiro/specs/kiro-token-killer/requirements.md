@@ -2,7 +2,7 @@
 
 ## Introduction
 
-Version of this specification: 1.0.0-rc.1.
+Version of this specification: 1.0.0-rc.2.
 
 Kiro Token Killer (`ktk`) is a command line tool for Windows. It runs a developer command, shortens the output before Kiro reads it, keeps the exit code, and saves the full output when information was removed. A Kiro `PreToolUse` hook changes supported commands to their `ktk` form, for example `mvn test` becomes `ktk mvn test`.
 
@@ -28,6 +28,7 @@ These decisions are final. Do not ask about them and do not replace them.
 | D12 | Unknown situation in the hook | Leave the command unchanged |
 | D13 | Masking | Always on. The whole value is replaced by `[MASKED:<type>]`. There is no switch to turn it off |
 | D14 | Shortening | Only noise is removed. Source code and search results are divided into pages, with the exceptions in Requirement 9. Short output stays unchanged |
+| D15 | Terminal of Kiro | Command Prompt. Its end marks are enabled by a Kiro setting that is changed only with `--terminal` |
 
 ### Out of Scope
 
@@ -42,6 +43,7 @@ Kiro CLI, Claude Code, Git Bash syntax, macOS, Linux, pnpm, yarn, docker, kubect
 - **Filter**: A function that turns raw output into shortened output.
 - **Tool**: One of `git`, `mvn`, `gradle`, `npm`, `ng`, `jest`, `vitest`, `tsc`, `eslint`, `prettier`, `pytest`, `mypy`, `ruff`, `pip`, `ls`, `tree`, `dir`, `cat`, `find`, `grep`, `findstr`, `rg`.
 - **Live mode**: KTK prints the output line by line while the tool runs. It masks sensitive data and does not filter or save the output.
+- **Marks**: Invisible terminal sequences (OSC 633) that tell Kiro when a command starts and ends.
 - **Mode**: `filter` shortens output. `mask-only` prints the complete output of the unchanged command and only masks Sensitive data.
 - **Source-like output**: The output of `git diff`, `git show`, `git blame`, `git log -p` and `cat`.
 - **Truncated**: Useful lines or characters were removed because of a size limit. Removing known noise is not truncation.
@@ -264,3 +266,22 @@ Kiro CLI, Claude Code, Git Bash syntax, macOS, Linux, pnpm, yarn, docker, kubect
 8. THE Hook SHALL pass the command to Kiro without masking, because a masked command would not work.
 9. THE KTK SHALL delete Saved outputs that an earlier version stored without masking.
 10. THE steering file SHALL tell the agent never to write `[MASKED:<type>]` into a file.
+
+### Requirement 15: Reliable results in Command Prompt
+
+**User Story:** As a developer whose company blocks PowerShell, I want Kiro to receive the complete output in Command Prompt, so that the agent does not repeat commands or work with empty results.
+
+#### Acceptance Criteria
+
+1. WHERE Kiro uses Command Prompt, WHEN the tool input has a `cwd`, THE Hook SHALL remove it and put `cd /d "<cwd>" && ` in front of the command, because Kiro would otherwise use the PowerShell separator `;`.
+2. WHERE Kiro uses Command Prompt, WHEN a command starts with `cd <folder>;` or `cd <folder> &&`, THE Hook SHALL replace this part by `cd /d <folder> && `.
+3. WHERE the Marks are enabled, THE KTK SHALL send the start Mark before and the end Mark with the exit code after each command that it runs in a terminal.
+4. WHERE the Marks are enabled, THE Hook SHALL put every other command, and every line with several commands, between `ktk mark` and `ktk done`.
+5. THE Hook SHALL return exactly the results listed in the `terminal` section of the Vectors.
+6. WHERE Kiro uses another shell, THE Hook SHALL change nothing but the Tool command.
+7. WHEN `ktk install -g kiro --terminal` runs, THE KTK SHALL add the Marks setting to the Kiro user settings and leave all other text of the file unchanged.
+8. IF the settings already contain another value for the same key, THEN THE KTK SHALL print an error with the required value and change nothing.
+9. WHEN `ktk uninstall -g kiro` or `ktk uninstall --all` runs, THE KTK SHALL remove the Marks setting.
+10. WHEN a command runs longer than 0.7 seconds in Command Prompt of Kiro without Marks, THE Runner SHALL print that the result can be missing and that `ktk doctor` helps.
+11. WHEN `ktk` receives a wrapper such as `npx jest` or `python -m pytest`, THE KTK SHALL treat it as the Tool behind the wrapper.
+12. WHEN `ktk` receives a command without a Filter, THE KTK SHALL run it like `ktk raw`.

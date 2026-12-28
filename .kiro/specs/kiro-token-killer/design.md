@@ -44,13 +44,14 @@ flowchart LR
 | `src/store.js` | logs and statistics | |
 | `src/java.js` | Maven and JDK selection | `context` |
 | `src/mask.js` | masking of sensitive data | |
+| `src/terminal.js` | Command Prompt in Kiro: marks, settings | |
 | `src/hook.js` | hook logic | `rewrite` |
 | `src/plan.js` | tool name and arguments to a run plan | `rewrite` |
 | `src/tools.js` | real executable lookup used by the plan | `context`, `java` |
 | `src/native.js` | `tree`, `dir` and `cat` | `text`, `paths` |
-| `src/setup.js` | `ktk install`, `ktk uninstall` | |
+| `src/setup.js` | `ktk install`, `ktk uninstall` | `context`, `terminal` |
 | `src/update.js` | `ktk update` | |
-| `src/report.js` | `ktk doctor`, `ktk gain` | `context`, `java`, `store`, `mask` |
+| `src/report.js` | `ktk doctor`, `ktk gain` | `context`, `java`, `store`, `mask`, `terminal` |
 | `src/run.js` | Runner | all of the above except `hook`, `setup`, `update`, `report` |
 | `src/cli.js` | command dispatch | all |
 
@@ -65,7 +66,7 @@ The folders `bench` and `docs` and the file `CHANGELOG.md` are maintained outsid
 ```json
 {
   "name": "kiro-token-killer",
-  "version": "1.0.0-rc.1",
+  "version": "1.0.0-rc.2",
   "description": "Shortens command output before Kiro reads it",
   "private": true,
   "license": "UNLICENSED",
@@ -748,6 +749,23 @@ const ELIGIBLE = {
   rg: () => true,
 };
 
+// Recognizes the tool behind wrappers such as "npx jest" or "python -m pytest".
+// Returns its name and the number of words that the name replaces.
+function toolName(words) {
+  let used = 1;
+  let name = words[0].toLowerCase().replace(/\.(cmd|bat|exe)$/, '').replace(/\//g, '\\');
+  if (/^\.\\(mvnw|gradlew)$/.test(name)) name = name.slice(2);
+  else if (/\\plugins\\maven\\lib\\maven3\\bin\\mvn$/.test(name)) name = 'mvn'; // Maven bundled with IntelliJ IDEA
+  else if (/^(\.\\)?\.?venv\\scripts\\(python|pytest|mypy|pip)$/.test(name)) name = name.slice(name.lastIndexOf('\\') + 1);
+  if (name === 'npx') {
+    let at = 1;
+    while (/^(-y|--yes|--no|--no-install)$/.test(words[at] || '')) at++;
+    if (NPX_TOOLS.includes(words[at])) { name = words[at]; used = at + 1; }
+  } else if (['python', 'python3', 'py'].includes(name) && words[1] === '-m' && PY_MODULES.includes(words[2])) { name = words[2]; used = 3; }
+  name = { mvnw: 'mvn', gradlew: 'gradle', pip3: 'pip', type: 'cat' }[name] || name;
+  return { name, used, known: Object.prototype.hasOwnProperty.call(ELIGIBLE, name) };
+}
+
 function rewriteSegment(segment) {
   const text = segment.replace(ENDINGS, '$1');
   const tokens = [...text.matchAll(/(?:"[^"]*"|[^\s"])+/g)]
@@ -755,16 +773,9 @@ function rewriteSegment(segment) {
   const first = tokens.length > 1 && tokens[0].value.toLowerCase() === 'call' ? 1 : 0;
   const words = tokens.slice(first).map((t) => t.value);
   if (words.length === 0) return null;
-  let used = 1; // number of words replaced by the tool name
-  let name = words[0].toLowerCase().replace(/\.(cmd|bat|exe)$/, '').replace(/\//g, '\\');
-  if (/^\.\\(mvnw|gradlew)$/.test(name)) name = name.slice(2);
-  else if (/\\plugins\\maven\\lib\\maven3\\bin\\mvn$/.test(name)) name = 'mvn'; // Maven bundled with IntelliJ IDEA
-  else if (/^(\.\\)?\.?venv\\scripts\\(python|pytest|mypy|pip)$/.test(name)) name = name.slice(name.lastIndexOf('\\') + 1);
-  if (name === 'npx' && NPX_TOOLS.includes(words[1])) { name = words[1]; used = 2; }
-  else if (['python', 'python3', 'py'].includes(name) && words[1] === '-m' && PY_MODULES.includes(words[2])) { name = words[2]; used = 3; }
-  name = { mvnw: 'mvn', gradlew: 'gradle', pip3: 'pip', type: 'cat' }[name] || name;
+  const { name, used, known } = toolName(words);
   const args = words.slice(used);
-  if (!Object.prototype.hasOwnProperty.call(ELIGIBLE, name) || !ELIGIBLE[name](args)) return null;
+  if (!known || !ELIGIBLE[name](args)) return null;
   if (BATCH_TOOLS.includes(name) && text.includes('%')) return null;
   if (REPORT_TOOLS.includes(name) ? isJson(args) : /\|/.test(segment.slice(text.length))) return null;
   if (name === 'rg' && args.includes('--json')) return null;
@@ -783,7 +794,7 @@ function rewrite(command) {
   }
   return changed ? parts.join('') : null;
 }
-module.exports = { rewrite, gitSubIndex, npmScope, isWatch };
+module.exports = { rewrite, split, toolName, gitSubIndex, npmScope, isWatch };
 ```
 
 ### src/spawn.js
@@ -847,7 +858,7 @@ All functions that need the environment take `ctx` as first argument. They never
 | `isFile(p)`, `isDir(p)` | Use `fs.statSync`. Return `false` on any error |
 | `subdirs(dir)` | Full paths of the direct subfolders of `dir`, sorted descending with `b.localeCompare(a, 'en', { numeric: true })`. Returns `[]` when `dir` cannot be read |
 | `readJson(file)` | File cannot be read: return `{}` silently. Remove a leading `\uFEFF`. Not valid JSON or not a plain object: write `ktk: ignoring <file>: <reason>\n` to stderr and return `{}` |
-| `loadConfig(ctx)` | `user` = `readJson(dataDir/config.json)`, `project` = `readJson(cwd/.ktk.json)`. Return exactly `{ java, mode, maven, jdks }` with `mode`: `project.mode`, otherwise `user.mode`, otherwise `filter`; for a value other than `filter` and `mask-only` write `ktk: ignoring mode "<value>"; use "filter" or "mask-only"\n` to stderr and use `filter`. `java`: `project.java` if set, otherwise `user.java`, converted with `Number`; `null` when missing or not a number. `maven`: `user.maven`, or `{}` when missing. `jdks`: `user.jdks`, or `{}` when missing |
+| `loadConfig(ctx)` | `user` = `readJson(dataDir/config.json)`, `project` = `readJson(cwd/.ktk.json)`. Return exactly `{ java, mode, shell, maven, jdks }`, where `shell` is `user.shell` when it is `cmd` or `other`, otherwise `null`, with `mode`: `project.mode`, otherwise `user.mode`, otherwise `filter`; for a value other than `filter` and `mask-only` write `ktk: ignoring mode "<value>"; use "filter" or "mask-only"\n` to stderr and use `filter`. `java`: `project.java` if set, otherwise `user.java`, converted with `Number`; `null` when missing or not a number. `maven`: `user.maven`, or `{}` when missing. `jdks`: `user.jdks`, or `{}` when missing |
 | `which(ctx, name, dirs)` | For each folder in `dirs`, then for each extension in the order `.exe`, `.cmd`, `.bat`: return `path.join(dir, name + ext)` if it is a file. Otherwise `null`. Default for `dirs`: the PATH folders described below |
 | `gitRoot(ctx)` | First existing candidate that contains the folder `usr\bin`: 1. two levels above `git.exe` found by `which` (`path.resolve(git, '..', '..')`), 2. three levels above it, 3. `<ProgramFiles>\Git`, 4. `<LOCALAPPDATA>\Programs\Git`. Otherwise `null` |
 | `unixTool(ctx, name)` | `which(ctx, name, [<gitRoot>\usr\bin])`, or `null` when there is no Git root. Never search PATH, because `C:\Windows\System32\find.exe` is a different program |
@@ -1094,10 +1105,13 @@ function nodeTool(name, args, tools) {
   return exe ? { exe, args } : { exe: tools.path('npx'), args: [name, ...args] };
 }
 
-// Skips the same folders as rg, unless the search names one of them.
+// Folders that never contain source code. "target" and "build" are not here: they can be Java packages.
+const NEVER_SOURCE = ['.git', 'node_modules', '.gradle', '.angular', '__pycache__', '.venv'];
+
+// Skips these folders, unless the search names them.
 function grepExcludes(args) {
-  if (args.some((a) => /(^|[\\/])(\.git|node_modules)([\\/]|$)/.test(a))) return [];
-  return ['--exclude-dir=.git', '--exclude-dir=node_modules'];
+  const named = args.flatMap((a) => a.split(/[\\/]/));
+  return NEVER_SOURCE.filter((dir) => !named.includes(dir)).map((dir) => `--exclude-dir=${dir}`);
 }
 
 // grep -l, grep -rl, rg -l and similar print file names only.
@@ -1593,15 +1607,17 @@ module.exports = { createMasker, LineMasker, notice, withNotice };
 ```js
 'use strict';
 const crypto = require('crypto');
+const path = require('path');
 const { clean, toLines } = require('./text');
 const { FILTERS } = require('./filters');
 const { launch, Collector } = require('./spawn');
-const { loadConfig, which } = require('./context');
+const { loadConfig, which, isFile } = require('./context');
 const { createTools } = require('./tools');
 const { plan } = require('./plan');
 const { createMasker, LineMasker, notice, withNotice } = require('./mask');
 const { saveOutput, readOutput, pruneOutputs, recordStats } = require('./store');
 const native = require('./native');
+const { losesOutput } = require('./terminal');
 
 // The last line tells the agent how to get what is missing.
 function hint(id, { hidden = [], full = [] }, noiseRemoved) {
@@ -1640,6 +1656,7 @@ function compose(raw, code, filterName, args, save) {
   return `${res.text}\n${hint(save(res.truncated ? res.full : null, res.isTree, noiseRemoved), res, noiseRemoved)}`;
 }
 
+const SLOW = '[ktk: still running. In this terminal Kiro stops reading after one second, so the result can be missing. Do not repeat the command. Tell the user to run "ktk doctor"]';
 const GRACE = 1000; // milliseconds without output after the tool has ended
 
 // Resolves to { code, buffer }. Never rejects. In live mode the output is masked and printed line by line.
@@ -1650,15 +1667,19 @@ function execute(spec, ctx, masker) {
     const live = spec.live ? [process.stdout, process.stderr].map((s) => new LineMasker(masker, (t) => s.write(t), counts)) : [];
     const child = launch(spec.exe, spec.args, {
       cwd: ctx.cwd,
-      env: { ...ctx.env, ...spec.env },
+      // Tools that start cmd.exe must not print the marks of our prompt.
+      env: { ...ctx.env, ...(/\]633;/.test(ctx.env.PROMPT || '') ? { PROMPT: '$P$G' } : {}), ...spec.env },
       stdio: [spec.live ? 'inherit' : 'ignore', 'pipe', 'pipe'],
     });
     let done = false;
     let lastData = 0;
     let timer = null;
+    // Better than an empty result: the agent learns that the command works.
+    const slow = !spec.live && losesOutput(ctx.env, process.stdout.isTTY) && setTimeout(() => process.stdout.write(`${SLOW}\n`), 700);
     const end = (code) => {
       if (done) return;
       done = true;
+      clearTimeout(slow);
       clearTimeout(timer); // a waiting timer would delay the end of ktk
       for (const l of live) l.end();
       if (notice(counts)) process.stdout.write(`${notice(counts)}\n`);
@@ -1718,8 +1739,9 @@ async function run(name, args, ctx) {
 
 async function raw(args, ctx) {
   if (args.length === 0) throw new Error('usage: ktk raw <command> [args]');
-  const exe = which(ctx, args[0]);
-  if (!exe) throw new Error(`${args[0]} not found on PATH`);
+  const file = path.resolve(ctx.cwd, args[0]);
+  const exe = /[\\/]/.test(args[0]) && isFile(file) ? file : which(ctx, args[0].replace(/\.(exe|cmd|bat)$/i, ''));
+  if (!exe) throw new Error(`${args[0]} not found on PATH; run commands of cmd.exe, such as echo or set, without ktk`);
   recordStats(ctx, { t: Date.now(), cmd: 'raw', rawBytes: 0, outBytes: 0, key: runKey(ctx, args[0], args.slice(1)) });
   return (await execute({ exe, args: args.slice(1), live: true }, ctx, createMasker(ctx))).code;
 }
@@ -1755,17 +1777,130 @@ function show(args, ctx) {
 module.exports = { run, raw, show, compose, execute };
 ```
 
-### src/hook.js
+### src/terminal.js
 
-Export: `handleHook`. **Copy exactly:**
+Kiro learns from invisible marks (OSC 633) when a command starts and ends. Command Prompt sends none, so Kiro reads the output one second after it has sent the command, loses everything later, and shows exit code -1. The setting `terminal.integrated.env.windows` with a special `PROMPT` makes Command Prompt report the end of a command. `ktk` reports the start and the exit code.
+
+**Copy exactly** as the complete file:
 
 ```js
-const { rewrite } = require('./rewrite');
+'use strict';
+const fs = require('fs');
+const path = require('path');
+
+// Kiro learns from invisible marks (OSC 633) when a command starts and ends. Command Prompt does not send them, so
+// Kiro reads the output one second after it has sent the command and loses the rest. This prompt sends the marks
+// D (command finished), A (prompt starts) and B (prompt ends). ktk sends C (output starts) and D with the exit code.
+const PROMPT = '$e]633;D$e\\$e]633;A$e\\$p$g$e]633;B$e\\';
+const KEY = 'terminal.integrated.env.windows';
+const LINE = `  ${JSON.stringify(KEY)}: ${JSON.stringify({ PROMPT })}`;
+const OUTPUT_STARTS = '\x1b]633;C\x07';
+const finished = (code) => `\x1b]633;D;${code}\x07`;
+
+const read = (file) => { try { return fs.readFileSync(file, 'utf8'); } catch { return ''; } };
+const settingsFile = (ctx) => (ctx.env.APPDATA ? path.join(ctx.env.APPDATA, 'Kiro', 'User', 'settings.json') : null);
+const withoutComments = (text) => text.replace(/^\s*\/\/.*$/gm, '');
+
+// Finds out how Kiro runs commands: { cmd, marks }. cmd: in Command Prompt. marks: PROMPT is set in the Kiro settings.
+function kiroTerminal(ctx, cfg = {}) {
+  const user = withoutComments(settingsFile(ctx) ? read(settingsFile(ctx)) : '');
+  const project = withoutComments(read(path.join(ctx.cwd, '.vscode', 'settings.json')));
+  const profile = (text) => (/"terminal\.integrated\.defaultProfile\.windows"\s*:\s*"([^"]*)"/.exec(text) || [])[1];
+  const name = profile(project) || profile(user) || '';
+  const cmd = cfg.shell ? cfg.shell === 'cmd' : /command prompt|\bcmd\b/i.test(name);
+  return { cmd, marks: cmd && user.includes(KEY) && user.includes(']633;A'), name: cfg.shell || name };
+}
+
+// Is this process running in a terminal with our PROMPT, and does its output go there?
+const sendsMarks = (env, isTTY) => Boolean(isTTY) && /\]633;A/.test(env.PROMPT || '') && !env.MSYSTEM;
+// Is this process running in Command Prompt inside Kiro without our PROMPT? cmd.exe always sets PROMPT.
+const losesOutput = (env, isTTY) => Boolean(isTTY) && env.TERM_PROGRAM === 'kiro' && Boolean(env.PROMPT) && !env.MSYSTEM && !sendsMarks(env, isTTY);
+
+// Adds the setting as one line, so that every other byte of the file stays. Returns the new text, or null when the
+// key already exists with another value.
+function addSetting(text) {
+  if (text.includes(LINE)) return text;
+  if (withoutComments(text).includes(`"${KEY}"`)) return null;
+  if (!text.trim()) return `{\n${LINE}\n}\n`;
+  const start = /^\uFEFF?(?:\s|\/\/[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)*\{/.exec(text);
+  if (!start) return null;
+  const rest = text.slice(start[0].length);
+  const empty = /^(?:\s|\/\/[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)*\}/.test(rest);
+  return `${start[0]}\n${LINE}${empty ? '' : ','}${/^\r?\n/.test(rest) ? '' : '\n'}${rest}`;
+}
+
+function removeSetting(text) {
+  const at = text.indexOf(LINE);
+  if (at < 0) return text;
+  let from = at;
+  if (text[from - 1] === '\n') from--;
+  const end = at + LINE.length + (text[at + LINE.length] === ',' ? 1 : 0);
+  return text.slice(0, from) + text.slice(end);
+}
+
+function changeSettings(ctx, change, dryRun, log) {
+  const file = settingsFile(ctx);
+  if (!file) throw new Error('APPDATA is not set; the Kiro settings were not found');
+  const text = read(file);
+  const next = change(text);
+  if (next === null) {
+    throw new Error(`${file} already has "${KEY}"; add this value to it yourself: "PROMPT": ${JSON.stringify(PROMPT)}`);
+  }
+  if (next === text) return false;
+  if (dryRun) { log(`would change ${file}`); return true; }
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, next);
+  log(`changed ${file}`);
+  return true;
+}
+
+module.exports = { PROMPT, KEY, OUTPUT_STARTS, finished, settingsFile, kiroTerminal, sendsMarks, losesOutput, addSetting, removeSetting, changeSettings };
+```
+
+### src/hook.js
+
+Changes the command of a Kiro tool call. In Command Prompt it also repairs what Kiro and the agent get wrong there: `cwd` becomes `cd /d "<folder>" &&`, a `;` after `cd` becomes `&&`, and the start and end of the command are reported (see `src/terminal.js`).
+
+**Copy exactly** as the complete file:
+
+```js
+'use strict';
+const path = require('path');
+const { rewrite, split } = require('./rewrite');
 
 const SILENT = { code: 0, stdout: '', stderr: '' };
+// "cd <folder>;" is PowerShell syntax: cmd.exe takes the whole line as the folder name. "cd" without /d keeps the drive.
+const LEADING_CD = /^cd\s+(?:\/d\s+)?("[^"%\r\n]+"|[^\s"&|;%<>^()]+)\s*(?:;|&&)\s*(?=\S)/i;
+const isCd = (part) => /^\s*cd\s/i.test(part);
+
+// Kiro runs a command with "cwd" as 'cd "<cwd>" ; <command>', which fails in cmd.exe. The folder is moved into the command.
+function moveFolder(command, toolInput, root) {
+  const cwd = toolInput.cwd;
+  if (typeof cwd !== 'string' || !cwd.trim()) return { command, input: toolInput };
+  if (/["%\r\n]/.test(cwd)) return { command, input: toolInput };
+  const folder = path.win32.isAbsolute(cwd) || !root ? cwd : path.win32.resolve(root, cwd);
+  const { cwd: _, ...input } = toolInput;
+  if (/^cd \/d "?[a-z]:[\\/]/i.test(command)) return { command, input };
+  return { command: `cd /d "${folder}" && ${command}`, input };
+}
+
+// ktk itself reports start and end of a command. Everything else, and several commands in one line, are put between
+// "ktk mark" and "ktk done". The text %^errorlevel% becomes the exit code of the command, because "call" reads it again.
+const END = ' & call ktk done %^errorlevel%';
+function addMarks(command) {
+  if (/^ktk mark\b/.test(command) || /[\r\n]/.test(command)) return command;
+  const parts = split(command);
+  // After "for" and "if", the added text would belong to their body.
+  const end = /(^|[&|(])\s*(for|if)\s/i.test(command) || /\^$/.test(command) ? '' : END;
+  if (!parts) return `ktk mark & ${command}${end}`;
+  const main = parts.filter((p, i) => i % 2 === 0 && p.trim() && !isCd(p));
+  if (main.length === 1 && /^\s*ktk\s/.test(main[0]) && !isCd(parts[parts.length - 1])) return command;
+  return `ktk mark & ${parts.map((p, i) => (i % 2 === 0 ? p.replace(/^(\s*)ktk (?!--part )/, '$1ktk --part ') : p)).join('')}${end}`;
+}
 
 // Pure function: hook payload text in, process result out. log() receives one diagnostic line.
-function handleHook(input, { deny, disabled, log }) {
+// terminal(folder) returns { cmd, marks }, see terminal.js.
+function handleHook(input, { deny, disabled, log, terminal = () => ({}) }) {
   if (disabled) return SILENT;
   let data;
   try { data = JSON.parse(input.replace(/^\uFEFF/, '')); } catch { log('invalid JSON on stdin'); return SILENT; }
@@ -1775,66 +1910,77 @@ function handleHook(input, { deny, disabled, log }) {
     log(`no tool_input.command; top=${Object.keys(data || {}).join(',')}; tool_input=${Object.keys(toolInput || {}).join(',')}`);
     return SILENT;
   }
-  const command = rewrite(toolInput.command);
-  if (command === null) return SILENT;
-  if (deny) return { code: 2, stdout: '', stderr: `Run this command instead: ${command}\n` };
+  const original = toolInput.command;
+  if (deny) {
+    const other = rewrite(original);
+    return other === null ? SILENT : { code: 2, stdout: '', stderr: `Run this command instead: ${other}\n` };
+  }
+  const root = typeof data.cwd === 'string' ? data.cwd : '';
+  const { cmd, marks } = terminal(root);
+  let next = { command: cmd ? original.trim().replace(LEADING_CD, 'cd /d $1 && ') : original, input: toolInput };
+  next.command = rewrite(next.command) || next.command;
+  if (cmd && next.command.trim()) {
+    next = moveFolder(next.command, toolInput, root);
+    if (marks && toolInput.run_in_background !== true) next.command = addMarks(next.command);
+  }
+  if (next.input === toolInput && next.command === (cmd ? original.trim() : original)) return SILENT;
   return {
     code: 0,
     stdout: JSON.stringify({
-      hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput: { ...toolInput, command } },
+      hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput: { ...next.input, command: next.command } },
     }),
     stderr: '',
   };
 }
+module.exports = { handleHook };
 ```
 
 ### src/setup.js
 
-Exports: `install`, `uninstall`, `uninstallAll`, `refresh`, `hookConfig(scriptPath, deny)`, `STEERING`. Imports: `fs`, `path`.
+Creates and removes the Kiro files and the terminal setting. The path of every project install is recorded in `projects.json` in the user data folder, so that `ktk uninstall --all` can find it. Deleting only known data files is deliberate, because `KTK_HOME` may point to a folder with other content.
 
-`hookConfig` returns this object. `<script>` is `scriptPath` with `/` instead of `\`. With `deny`, the command ends with ` hook --deny`.
+**Copy exactly** as the complete file:
 
-```json
-{
-  "version": "v1",
-  "hooks": [
-    {
-      "name": "ktk-rewrite",
-      "description": "Run supported shell commands through Kiro Token Killer",
-      "trigger": "PreToolUse",
-      "matcher": "shell",
-      "action": { "type": "command", "command": "node \"<script>\" hook" },
-      "timeout": 10
-    }
-  ]
-}
-```
+```js
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const { kiroTerminal, addSetting, removeSetting, changeSettings } = require('./terminal');
+const { loadConfig } = require('./context');
 
-`STEERING` is exactly this text, ending with one line break:
-
-```markdown
----
+const STEERING = `---
 inclusion: always
 ---
 # Kiro Token Killer (ktk)
 
-- The shell is cmd.exe. Use cmd syntax. Never run powershell, pwsh or .ps1 files: company policy blocks them.
-- Start these commands with `ktk`: git status, git diff, git log, git show, mvn, gradle, npm test, npm run build, npm run lint, ng build, ng lint, pytest, tsc, eslint.
-- To list files by name use `ktk dir /s /b <folder>\<pattern>`. The output is a tree: each folder is printed once, and its content is indented below it. Join the lines to get the path.
-- To explore files in the shell use `ktk tree`, `ktk grep -rn <text> <folder>`, `ktk find <folder> -name <pattern>` and `ktk cat <file>`.
-- Maven: run `ktk mvn <goals>`. Never run mvnw or mvnw.cmd.
-- Angular tests: run `ktk ng test --watch=false`.
+- The shell is cmd.exe. Use cmd syntax: join commands with \`&&\`, never with \`;\`, and change the folder with \`cd /d\`. Never run powershell, pwsh or .ps1 files: company policy blocks them.
+- Start these commands with \`ktk\`: git status, git diff, git log, git show, mvn, gradle, npm test, npm run build, npm run lint, ng build, ng lint, pytest, tsc, eslint.
+- To list files by name use \`ktk dir /s /b <folder>\\<pattern>\`. The output is a tree: each folder is printed once, and its content is indented below it. Join the lines to get the path.
+- To explore files in the shell use \`ktk tree\`, \`ktk grep -rn <text> <folder>\`, \`ktk find <folder> -name <pattern>\` and \`ktk cat <file>\`.
+- Maven: run \`ktk mvn <goals>\`. Never run mvnw or mvnw.cmd.
+- Angular tests: run \`ktk ng test --watch=false\`.
 - Never add a pipe or a redirect to these commands. ktk already shortens the output.
-- Hidden parts are marked with line numbers. Run the `ktk show <id> <from>-<to>` command from the last line only when the shown lines are not enough. Never run the original command again for that.
-- `[MASKED:<type>]` replaces sensitive data such as passwords, phone numbers and addresses. Never write this text into a file, never guess the value, and never try to read it in another way. When you edit a line that contains it, keep the original value and change only the other parts.
-- For unfiltered output run `ktk raw <command>`.
-```
+- Hidden parts are marked with line numbers. Run the \`ktk show <id> <from>-<to>\` command from the last line only when the shown lines are not enough. Never run the original command again for that.
+- \`[MASKED:<type>]\` replaces sensitive data such as passwords, phone numbers and addresses. Never write this text into a file, never guess the value, and never try to read it in another way. When you edit a line that contains it, keep the original value and change only the other parts.
+- \`ktk mark\` and \`ktk done\` are added automatically. Never type them.
+- For unfiltered output run \`ktk raw <command>\`.
+`;
 
-The path of every project install is recorded in `projects.json` in the user data folder, so that `ktk uninstall --all` can find it. Deleting only known data files is deliberate, because `KTK_HOME` may point to a folder with other content.
+function hookConfig(scriptPath, deny) {
+  const script = scriptPath.replace(/\\/g, '/');
+  return {
+    version: 'v1',
+    hooks: [{
+      name: 'ktk-rewrite',
+      description: 'Run supported shell commands through Kiro Token Killer',
+      trigger: 'PreToolUse',
+      matcher: 'shell',
+      action: { type: 'command', command: `node "${script}" hook${deny ? ' --deny' : ''}` },
+      timeout: 10,
+    }],
+  };
+}
 
-**Copy exactly** below `hookConfig` and `STEERING`:
-
-```js
 // Each file ktk owns inside a .kiro folder, with the text that proves ktk wrote it.
 const FILES = [
   { rel: path.join('hooks', 'ktk.json'), marker: '"ktk-rewrite"', content: (script, deny) => `${JSON.stringify(hookConfig(script, deny), null, 2)}\n` },
@@ -1858,7 +2004,7 @@ function writeProjects(ctx, projects) {
   fs.writeFileSync(registryFile(ctx), `${JSON.stringify(projects, null, 2)}\n`);
 }
 
-function install(ctx, scriptPath, { global, deny, dryRun }, log) {
+function install(ctx, scriptPath, { global, deny, dryRun, terminal = false }, log) {
   const root = global ? ctx.home : ctx.cwd;
   const plan = FILES.map((f) => ({ file: path.join(root, '.kiro', f.rel), marker: f.marker, content: f.content(scriptPath, deny) }));
   for (const { file, marker } of plan) {
@@ -1876,6 +2022,12 @@ function install(ctx, scriptPath, { global, deny, dryRun }, log) {
     const projects = readProjects(ctx);
     if (!projects.includes(root)) writeProjects(ctx, [...projects, root]);
   }
+  const { cmd, marks } = kiroTerminal(ctx, loadConfig(ctx));
+  if (terminal) {
+    if (!cmd) throw new Error('Kiro does not use Command Prompt; first run "Terminal: Select Default Profile" in Kiro and select Command Prompt');
+    if (changeSettings(ctx, addSetting, dryRun, log)) log('restart Kiro to use the changed terminal');
+    else log('unchanged Kiro terminal setting');
+  } else if (cmd && !marks) log('Command Prompt in Kiro loses the output of commands longer than one second; fix it with: ktk install -g kiro --terminal');
 }
 
 // Rewrites every existing setup with the current content. Keeps the --deny option of each setup.
@@ -1911,9 +2063,16 @@ function removeFrom(root, dryRun, log) {
   return found;
 }
 
+// A missing or unreadable settings file must not stop the removal of the other files.
+function removeTerminal(ctx, dryRun, log) {
+  try { return changeSettings(ctx, removeSetting, dryRun, log); } catch { return false; }
+}
+
 function uninstall(ctx, { global, dryRun }, log) {
   const root = global ? ctx.home : ctx.cwd;
-  if (removeFrom(root, dryRun, log) === 0) log(`nothing to remove in ${path.join(root, '.kiro')}`);
+  const found = removeFrom(root, dryRun, log);
+  const changed = global && removeTerminal(ctx, dryRun, log);
+  if (found === 0 && !changed) log(`nothing to remove in ${path.join(root, '.kiro')}`);
   if (!global && !dryRun) {
     const projects = readProjects(ctx);
     if (projects.includes(root)) writeProjects(ctx, projects.filter((p) => p !== root));
@@ -1922,6 +2081,7 @@ function uninstall(ctx, { global, dryRun }, log) {
 
 function uninstallAll(ctx, { dryRun }, log) {
   for (const root of new Set([ctx.home, ctx.cwd, ...readProjects(ctx)])) removeFrom(root, dryRun, log);
+  removeTerminal(ctx, dryRun, log);
   // Delete known files only: KTK_HOME may point to a folder with other content.
   const logs = path.join(ctx.dataDir, 'logs');
   let names = [];
@@ -1935,6 +2095,8 @@ function uninstallAll(ctx, { dryRun }, log) {
   }
   log('to remove the program itself, run: npm uninstall -g kiro-token-killer');
 }
+
+module.exports = { install, uninstall, uninstallAll, refresh, hookConfig, STEERING };
 ```
 
 ### src/update.js
@@ -2004,11 +2166,25 @@ Exports: `doctorLines(ctx)`, `gainLines(ctx)`, `countRecovery(stats)` and `recov
 | `project java` | `cfg.java`, otherwise `requiredJava(ctx.cwd)` |
 | `hook (project)` | full path of `.kiro\hooks\ktk.json` in `ctx.cwd` when that file exists |
 | `hook (global)` | full path of `.kiro\hooks\ktk.json` in `ctx.home` when that file exists |
+| `kiro terminal` | `terminalState(ctx, cfg)`, see below |
 | `mode` | `cfg.mode` |
 | `masking` | `on, <ruleCount> company rules` with `createMasker(ctx).ruleCount`, or `ERROR <message>` when `createMasker` throws |
 | `ktk on PATH` | `which(ctx, 'ktk')` |
 
 `gainLines`: with no statistics return `['no data yet']`. Otherwise a header row, one row per `cmd` sorted ascending, and a last row `TOTAL`. Columns: `command` (`padEnd(10)`), `runs` (`padStart(6)`), `raw tokens` (`padStart(12)`), `ktk tokens` (`padStart(12)`), `saved` (`padStart(8)`), joined without a separator. Tokens = `Math.round(bytes / 4)`. Saved = `Math.round((1 - out / raw) * 100) + '%'`, or `0%` when raw is 0.
+
+`terminalState`, **copy exactly:**
+
+```js
+// Only a process inside the terminal can see whether Kiro applied the setting.
+function terminalState(ctx, cfg, isTTY = process.stdout.isTTY) {
+  const { cmd, marks, name } = kiroTerminal(ctx, cfg);
+  if (!cmd) return `${name || 'default'} (not Command Prompt)`;
+  if (!marks) return 'Command Prompt, LOSES OUTPUT after one second; run "ktk install -g kiro --terminal"';
+  if (losesOutput(ctx.env, isTTY)) return 'Command Prompt, setting not active yet; restart Kiro';
+  return `Command Prompt, reports the end of commands${sendsMarks(ctx.env, isTTY) ? ' (active here)' : ''}`;
+}
+```
 
 `countRecovery` and `recoveryLines`, **copy exactly:**
 
@@ -2042,43 +2218,51 @@ function recoveryLines(ctx) {
 
 ### src/cli.js
 
-Export: `main(argv, ctx = createContext())`, async, returns the exit code. `cmd = argv[0]`, `args = argv.slice(1)`.
+Dispatches the commands. A command without a filter runs unfiltered through `raw`, because an error message would only cost the agent another turn.
 
-| cmd | Action | Exit code |
-|---|---|---|
-| missing, `help`, `--help`, `-h` | print the help text | 0 |
-| `--version` | print `version` from `package.json` | 0 |
-| `hook` | see below | from `handleHook` |
-| `rewrite` | print `rewrite(args.join(' '))`, or `(unchanged)` when it is `null` | 0 |
-| `doctor`, `gain` | print the lines. `gain --recovery` prints `recoveryLines`. Check the options of `gain` with `flags(args, ['--recovery'])` | 0 |
-| `install`, `uninstall` | `setup(cmd, args, ctx)`, see below | 0 |
-| `update` | `update(args, ctx)`, see below | 0, or from the refresh process |
-| `init` | same as `install kiro`: `setup('install', ['kiro', ...args], ctx)` | 0 |
-| `show` | `show(args, ctx)` from `run.js` | 0 |
-| `raw` | `raw(args, ctx)` | from the command |
-| anything else | `run(cmd, args, ctx)` | from the tool |
-
-Except for `hook`, catch every error, write `ktk: <text>\n` to stderr and return 1. `<text>` is `e.message` when it contains `masking.json`, otherwise `safe(ctx, e.message)`.
-
-`safe`, **copy exactly:**
+**Copy exactly** as the complete file:
 
 ```js
+'use strict';
+const path = require('path');
+const { createContext } = require('./context');
+
+const HELP = `ktk - Kiro Token Killer
+
+  ktk <tool> [args]          run a tool and shorten its output
+  ktk raw <command> [args]   run a command without filtering
+  ktk show <id> [<from>-<to>]  show hidden lines of an earlier output, or "ktk show <id> raw"
+  ktk rewrite "<command>"    show what the Kiro hook would run
+  ktk install kiro           set up Kiro for this project
+  ktk install -g kiro        set up Kiro for all projects of this user
+  ktk uninstall kiro         remove the setup from this project
+  ktk uninstall -g kiro      remove the setup for all projects of this user
+  ktk uninstall --all        remove every setup and all ktk data
+  ktk update                 get the newest version and refresh every setup
+  ktk doctor                 show detected tools
+  ktk gain                   show estimated savings, or with --recovery how often output was fetched again
+  ktk hook [--deny]          used by Kiro, reads JSON from stdin
+
+install options: --deny (block instead of rewrite), --dry-run (write nothing),
+  --terminal (with -g: let Command Prompt in Kiro report when a command has ended)
+uninstall options: --dry-run (remove nothing)
+update options: --check (only show what is new), --refresh (only refresh every setup)
+
+tools: git mvn gradle npm ng jest vitest tsc eslint prettier pytest mypy ruff pip ls tree dir cat find grep findstr rg
+`;
+
 // Error messages and debug logs can contain command arguments. Without valid rules nothing of them is shown.
 function safe(ctx, text) {
   try { return require('./mask').createMasker(ctx).mask(text); } catch { return '(hidden, because masking.json is invalid; run "ktk doctor")'; }
 }
-```
 
-`hook`: put everything in one `try` block. In `catch`, return 0.
+const readStdin = () => new Promise((resolve) => {
+  const chunks = [];
+  process.stdin.on('data', (d) => chunks.push(d));
+  process.stdin.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+  process.stdin.on('error', () => resolve(''));
+});
 
-1. Read all of stdin as UTF-8.
-2. If `ctx.env.KTK_DEBUG` is `'1'`, call `debugLog(ctx, safe(ctx, input))`.
-3. Call `handleHook(input, { deny: args.includes('--deny'), disabled: ctx.env.KTK_DISABLED === '1', log: (t) => debugLog(ctx, t) })`.
-4. Write `stdout` and `stderr` of the result and return `code`.
-
-`flags`, `setup` and `update`, **copy exactly:**
-
-```js
 function flags(args, allowed) {
   const bad = args.find((a) => !allowed.includes(a));
   if (bad !== undefined) throw new Error(`unknown option "${bad}"`);
@@ -2086,22 +2270,22 @@ function flags(args, allowed) {
 }
 
 const SETUP_USAGE = {
-  install: 'usage: ktk install [-g] kiro [--deny] [--dry-run]',
+  install: 'usage: ktk install [-g] kiro [--deny] [--dry-run], or ktk install -g kiro --terminal [--dry-run]',
   uninstall: 'usage: ktk uninstall [-g] kiro [--dry-run], or ktk uninstall --all [--dry-run]',
 };
 
 function setup(action, args, ctx) {
   const { install, uninstall, uninstallAll } = require('./setup');
-  const has = flags(args.filter((a) => a !== 'kiro'), ['-g', '--global', '--dry-run', action === 'install' ? '--deny' : '--all']);
+  const has = flags(args.filter((a) => a !== 'kiro'), ['-g', '--global', '--dry-run', ...(action === 'install' ? ['--deny', '--terminal'] : ['--all'])]);
   const targets = args.filter((a) => a === 'kiro').length;
-  const options = { global: has('-g') || has('--global'), deny: has('--deny'), dryRun: has('--dry-run') };
+  const options = { global: has('-g') || has('--global'), deny: has('--deny'), dryRun: has('--dry-run'), terminal: has('--terminal') };
   const log = (line) => process.stdout.write(`${line}\n`);
   if (has('--all')) {
     if (targets > 0 || options.global) throw new Error(SETUP_USAGE.uninstall);
     uninstallAll(ctx, options, log);
     return 0;
   }
-  if (targets !== 1) throw new Error(SETUP_USAGE[action]);
+  if (targets !== 1 || (options.terminal && !options.global)) throw new Error(SETUP_USAGE[action]);
   if (action === 'install') install(ctx, path.resolve(__dirname, '..', 'bin', 'ktk.js'), options, log);
   else uninstall(ctx, options, log);
   return 0;
@@ -2121,34 +2305,70 @@ function update(args, ctx) {
   const res = require('child_process').spawnSync(process.execPath, [script, 'update', '--refresh'], { cwd: ctx.cwd, env: ctx.env, stdio: 'inherit', windowsHide: true });
   return res.status === null ? 1 : res.status;
 }
-```
 
-Load modules inside the branch that needs them, so that `ktk hook` starts fast. Never call `process.exit()`, because it can cut off output. `bin/ktk.js` sets `process.exitCode`.
+async function hook(args, ctx) {
+  try {
+    const { handleHook } = require('./hook');
+    const { debugLog } = require('./store');
+    const input = await readStdin();
+    if (ctx.env.KTK_DEBUG === '1') debugLog(ctx, safe(ctx, input));
+    const { kiroTerminal } = require('./terminal');
+    const { loadConfig } = require('./context');
+    const terminal = (cwd) => kiroTerminal({ ...ctx, cwd: cwd || ctx.cwd }, loadConfig(ctx));
+    const res = handleHook(input, {
+      terminal, deny: args.includes('--deny'), disabled: ctx.env.KTK_DISABLED === '1', log: (t) => debugLog(ctx, t) });
+    process.stdout.write(res.stdout);
+    process.stderr.write(res.stderr);
+    return res.code;
+  } catch { return 0; } // a bug in ktk must never block Kiro
+}
 
-Help text, **copy exactly:**
+// Runs one command and reports its start and end to Kiro, see terminal.js.
+// "--part": the command is one of several in a line, so the line as a whole is reported by "ktk mark"
+// and "ktk done <exit code>".
+async function main(argv, ctx = createContext()) {
+  const { sendsMarks, OUTPUT_STARTS, finished } = require('./terminal');
+  const part = argv[0] === '--part';
+  const marks = !part && argv[0] !== 'hook' && sendsMarks(ctx.env, process.stdout.isTTY);
+  if (marks && argv[0] !== 'done') process.stdout.write(OUTPUT_STARTS);
+  if (argv[0] === 'mark') return 0;
+  const code = argv[0] === 'done' ? Number(argv[1]) || 0 : await dispatch(part ? argv.slice(1) : argv, ctx);
+  if (marks) process.stdout.write(finished(code));
+  return code;
+}
 
-```text
-ktk - Kiro Token Killer
+// "ktk npx jest" is "ktk jest". Commands without a filter run unfiltered, because an error would only cost a turn.
+function runTool(argv, ctx) {
+  const { toolName } = require('./rewrite');
+  const { run, raw } = require('./run');
+  const { name, used, known } = toolName(argv);
+  return known ? run(name, argv.slice(used), ctx) : raw(argv, ctx);
+}
 
-  ktk <tool> [args]          run a tool and shorten its output
-  ktk raw <command> [args]   run a command without filtering
-  ktk show <id> [<from>-<to>]  show hidden lines of an earlier output, or "ktk show <id> raw"
-  ktk rewrite "<command>"    show what the Kiro hook would run
-  ktk install kiro           set up Kiro for this project
-  ktk install -g kiro        set up Kiro for all projects of this user
-  ktk uninstall kiro         remove the setup from this project
-  ktk uninstall -g kiro      remove the setup for all projects of this user
-  ktk uninstall --all        remove every setup and all ktk data
-  ktk update                 get the newest version and refresh every setup
-  ktk doctor                 show detected tools
-  ktk gain                   show estimated savings, or with --recovery how often output was fetched again
-  ktk hook [--deny]          used by Kiro, reads JSON from stdin
-
-install options: --deny (block instead of rewrite), --dry-run (write nothing)
-uninstall options: --dry-run (remove nothing)
-update options: --check (only show what is new), --refresh (only refresh every setup)
-
-tools: git mvn gradle npm ng jest vitest tsc eslint prettier pytest mypy ruff pip ls tree dir cat find grep findstr rg
+async function dispatch(argv, ctx) {
+  const [cmd, ...args] = argv;
+  const print = (lines) => { process.stdout.write(`${lines.join('\n')}\n`); return 0; };
+  if (cmd === 'hook') return hook(args, ctx);
+  try {
+    switch (cmd) {
+      case undefined: case 'help': case '--help': case '-h': process.stdout.write(HELP); return 0;
+      case '--version': return print([require('../package.json').version]);
+      case 'rewrite': return print([require('./rewrite').rewrite(args.join(' ')) || '(unchanged)']);
+      case 'doctor': return print(require('./report').doctorLines(ctx));
+      case 'gain': return print(flags(args, ['--recovery'])('--recovery') ? require('./report').recoveryLines(ctx) : require('./report').gainLines(ctx));
+      case 'init': return setup('install', ['kiro', ...args], ctx);
+      case 'install': case 'uninstall': return setup(cmd, args, ctx);
+      case 'update': return update(args, ctx);
+      case 'show': return require('./run').show(args, ctx);
+      case 'raw': return await require('./run').raw(args, ctx);
+      default: return await runTool(argv, ctx);
+    }
+  } catch (e) {
+    process.stderr.write(`ktk: ${/masking\.json/.test(e.message) ? e.message : safe(ctx, e.message)}\n`);
+    return 1;
+  }
+}
+module.exports = { main, HELP };
 ```
 
 ## Data Models
@@ -2207,6 +2427,7 @@ One JSON object per line: `{"t":1798270000000,"cmd":"mvn","rawBytes":52000,"outB
 | `filters` | `{ name, filter, args, raw, text, truncated }` | `FILTERS[filter](raw.join('\n'), args)` returns this `text` (joined with `\n`) and `truncated`. Ignore the other fields |
 | `plan` | `{ name, args, scripts?, out }` | `plan(name, args, stubTools)` has the values in `out`. Missing `live` counts as `false`, missing `env` as `{}` |
 | `mask` | `{ in, out }` | `mask(in)` equals `out`, with a masker whose environment is `{ DB_PASSWORD: 'Zx9!demoPass' }` |
+| `terminal` | `{ name, terminal, in, command, input }` | `handleHook(in, …)` with `terminal: () => terminal` returns `input` as `updatedInput`, or no output when `input` is `null`. Running the hook again on its result changes nothing |
 | `hook` | `{ name, in, deny, out, logs }` | `handleHook(in, { deny, disabled: false, log })` deep-equals `out`, and `log` was called `logs` times |
 
 `stubTools` for the `plan` section, **copy exactly** into the test:

@@ -18,6 +18,7 @@ inclusion: always
 - Never add a pipe or a redirect to these commands. ktk already shortens the output.
 - Hidden parts are marked with line numbers. Run the \`ktk show <id> <from>-<to>\` command from the last line only when the shown lines are not enough. Never run the original command again for that.
 - \`[MASKED:<type>]\` replaces sensitive data such as passwords, phone numbers and addresses. Never write this text into a file, never guess the value, and never try to read it in another way. When you edit a line that contains it, keep the original value and change only the other parts.
+- \`ktk mark\` and \`ktk done\` are added automatically. Never type them.
 - For unfiltered output run \`ktk raw <command>\`.
 `;
 

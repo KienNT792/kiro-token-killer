@@ -51,7 +51,7 @@ Rules for every task:
     - Follow the function table in the design
     - Test `which`: a PATH with a folder ending in `Microsoft\WindowsApps` that contains `python.exe` gives `null` for `python`. A folder with `npm` and `npm.cmd` gives `npm.cmd`. A relative PATH entry is ignored
     - Test `gitRoot` and `unixTool` with a temp folder that contains `cmd\git.exe` and `usr\bin\ls.exe`
-    - Test `loadConfig`: user file `{"java":17,"maven":{"settings":"s"}}` with a leading `\uFEFF` and project file `{"java":"8","maven":{"home":"evil"}}` give `{ java: 8, mode: 'filter', maven: { settings: 's' }, jdks: {} }`. With `"mode":"mask-only"` in the project file the mode is `mask-only`, with `"mode":"off"` it is `filter`
+    - Test `loadConfig`: user file `{"java":17,"maven":{"settings":"s"}}` with a leading `\uFEFF` and project file `{"java":"8","maven":{"home":"evil"}}` give `{ java: 8, mode: 'filter', shell: null, maven: { settings: 's' }, jdks: {} }`. With `"mode":"mask-only"` in the project file the mode is `mask-only`, with `"mode":"off"` it is `filter`
     - Test `readJson`: a file with the text `{bad` gives `{}`
     - **Done when:** `node --test test/context.test.js`
     - _Requirements: 4.4, 10.1, 10.2, 10.3_
@@ -65,19 +65,14 @@ Rules for every task:
     - Test: `readStats` returns recorded entries and skips a line with the text `{bad`
     - **Done when:** `node --test test/store.test.js`
     - _Requirements: 5.4, 5.6, 5.12, 5.13, 12.2, 12.6, 14.9_
-  - [x] 2.6 Implement `src/setup.js`
-    - **Files:** `src/setup.js`, `test/setup.test.js`
-    - Follow the design. Copy the steering text and the marked code exactly
-    - In the tests, a context is `{ env: {}, home, cwd, dataDir }`. `home` and `cwd` are two new temp folders, `dataDir` is `<home>\.ktk`. Never use the real home folder. `scriptPath` is `C:\\k\\bin\\ktk.js`
-    - Test `install` for a project: `dryRun` logs two `would write` lines and creates neither `.kiro` nor `dataDir`. The first call logs two `wrote` lines, the second call two `unchanged` lines
-    - Test the parsed hook file: `hooks[0].action.command` is `node "C:/k/bin/ktk.js" hook`. `hookConfig(scriptPath, true)` gives `node "C:/k/bin/ktk.js" hook --deny`
-    - Test `global`: `install` writes to `home` and not to `cwd`. `uninstall` with `global` removes both files and keeps another file in `.kiro\steering`. A second `uninstall` logs a line that starts with `nothing to remove`
-    - Test a file `.kiro\steering\ktk.md` with the text `mine`: `install` throws an error that contains `not created by ktk` and writes no hook file. `uninstall` logs a line that starts with `kept` and keeps the file
-    - Test `uninstallAll` called from a third folder after installs in two projects and globally: all hook files are gone. A file `keep.txt` in `dataDir` is kept. The last log line contains `npm uninstall -g kiro-token-killer`
-    - Test `refresh`: after a global install with `deny` and a project install, `refresh` with the script path `D:\\new\\bin\\ktk.js` writes the new path to both hook files and keeps `--deny` only in the global one. Without any setup it logs a line that starts with `no Kiro setup found`
-    - Test that a `projects.json` with the text `{bad` is ignored
-    - **Done when:** `node --test test/setup.test.js`
-    - _Requirements: 11.1, 11.2, 11.3, 11.4, 11.6, 11.7, 11.8, 11.9, 11.10, 13.5, 14.10_
+  - [x] 2.6 Implement `src/terminal.js`
+    - **Files:** `src/terminal.js`, `test/terminal.test.js`
+    - Copy the file exactly
+    - Test `addSetting` and `removeSetting` with `{}`, with other settings, with CRLF, with a byte order mark and with comments: the other text stays, and adding twice changes nothing. A different value under the same key gives `null`
+    - Test `kiroTerminal` with the profile in the user settings, in `.vscode/settings.json` and with `shell` in the configuration
+    - Test `sendsMarks` and `losesOutput` with and without a terminal, with `$P$G` as prompt, and with `MSYSTEM` (Git Bash)
+    - **Done when:** `node --test test/terminal.test.js`. The test of the option `--terminal` follows in task 6.2
+    - _Requirements: 15.3, 15.7, 15.8_
   - [x] 2.7 Implement `src/update.js`
     - **Files:** `src/update.js`, `test/update.test.js`
     - Copy the code exactly and export `updateClone`
@@ -98,6 +93,19 @@ Rules for every task:
     - Test `LineMasker` with single bytes as chunks: a private key over several lines becomes one line `[MASKED:secret]`
     - **Done when:** `node --test test/mask.test.js`
     - _Requirements: 14.1, 14.3, 14.4, 14.5, 14.6_
+  - [x] 2.9 Implement `src/setup.js`
+    - **Files:** `src/setup.js`, `test/setup.test.js`
+    - Follow the design. Copy the steering text and the marked code exactly
+    - In the tests, a context is `{ env: {}, home, cwd, dataDir }`. `home` and `cwd` are two new temp folders, `dataDir` is `<home>\.ktk`. Never use the real home folder. `scriptPath` is `C:\\k\\bin\\ktk.js`
+    - Test `install` for a project: `dryRun` logs two `would write` lines and creates neither `.kiro` nor `dataDir`. The first call logs two `wrote` lines, the second call two `unchanged` lines
+    - Test the parsed hook file: `hooks[0].action.command` is `node "C:/k/bin/ktk.js" hook`. `hookConfig(scriptPath, true)` gives `node "C:/k/bin/ktk.js" hook --deny`
+    - Test `global`: `install` writes to `home` and not to `cwd`. `uninstall` with `global` removes both files and keeps another file in `.kiro\steering`. A second `uninstall` logs a line that starts with `nothing to remove`
+    - Test a file `.kiro\steering\ktk.md` with the text `mine`: `install` throws an error that contains `not created by ktk` and writes no hook file. `uninstall` logs a line that starts with `kept` and keeps the file
+    - Test `uninstallAll` called from a third folder after installs in two projects and globally: all hook files are gone. A file `keep.txt` in `dataDir` is kept. The last log line contains `npm uninstall -g kiro-token-killer`
+    - Test `refresh`: after a global install with `deny` and a project install, `refresh` with the script path `D:\\new\\bin\\ktk.js` writes the new path to both hook files and keeps `--deny` only in the global one. Without any setup it logs a line that starts with `no Kiro setup found`
+    - Test that a `projects.json` with the text `{bad` is ignored
+    - **Done when:** `node --test test/setup.test.js`
+    - _Requirements: 11.1, 11.2, 11.3, 11.4, 11.6, 11.7, 11.8, 11.9, 11.10, 13.5, 14.10_
 
 - [x] 3. Build the modules that use the first group
   - [x] 3.1 Implement `src/paths.js` and `src/filters.js`
@@ -124,7 +132,8 @@ Rules for every task:
     - Test every item of the Vectors section `hook`. Also check that no log text contains `SECRET`
     - Test: with `disabled` true, the input `{"tool_input":{"command":"git status"}}` gives code 0 and empty stdout
     - **Done when:** `node --test test/hook.test.js`
-    - _Requirements: 3.1, 3.2, 3.3, 3.4, 3.5, 10.5_
+    - Test every item of the Vectors section `terminal`, and that a second run on the result changes nothing
+    - _Requirements: 3.1, 3.2, 3.3, 3.4, 3.5, 10.5, 15.1, 15.2, 15.4, 15.5, 15.6_
   - [x] 3.4 Implement `src/plan.js`
     - **Files:** `src/plan.js`, `test/plan.test.js`
     - Copy the file exactly
@@ -164,7 +173,7 @@ Rules for every task:
   - [x] 5.3 Implement `src/report.js`
     - **Files:** `src/report.js`, `test/report.test.js`
     - Follow the tables in the design
-    - Test `doctorLines` with an empty environment: 17 lines, the line for `git` ends with `NOT FOUND`
+    - Test `doctorLines` with an empty environment: 18 lines, the line for `git` ends with `NOT FOUND`
     - Test `gainLines`: without data `['no data yet']`. With `mvn` 4000 raw and 400 out bytes, and `git` 400 raw and 400 out bytes: 4 rows, order header, `git`, `mvn`, `TOTAL`. The `mvn` row ends with `90%`, the `TOTAL` row ends with `82%`
     - Test `recoveryLines`: a shortened `mvn` run, the same key one minute later, a shortened `git` run and one `show` give 3 commands, 2 shortened outputs and 2 fetched again. Without data `['no data yet']`
     - **Done when:** `node --test test/report.test.js`
@@ -205,9 +214,11 @@ Rules for every task:
     - Test `.ktk.json` with `{"mode":"mask-only"}`: `cat` of a 500 line file prints all lines, and a password in it is masked
     - Test a batch file that starts a detached process which inherits its output and runs for 60 seconds: `ktk gradle test` ends within 15 seconds with the exit code of the batch file
     - Test masking of a batch file that prints `error: password=demo-7 phone=0901234567` and exits with 3, of `raw node -e ...` that prints a password to stdout and a phone number to stderr, and of `git diff --cached`
+    - Test `install -g kiro --terminal` with `APPDATA` set to a temp folder whose `Kiro\User\settings.json` contains `{"terminal.integrated.defaultProfile.windows":"Command Prompt"}`: the file gets the setting. The hook then turns `node a.js` with a `cwd` into a line that starts with `ktk mark & cd /d`, without `cwd` in the tool input. `uninstall -g kiro` restores the original text of the file
+    - Test that `ktk npx jest` starts the same tool as `ktk jest`, and that a command without a filter runs like `ktk raw`
     - Test `rewrite "mvn test"` prints `ktk mvn test`, and `rewrite dir` prints `(unchanged)`
     - **Done when:** `node --test test/cli.test.js`
-    - _Requirements: 3.6, 3.7, 4.1, 5.9, 5.10, 5.11, 4.3, 4.5, 5.1, 10.5, 11.5, 12.1, 12.5, 13.5, 13.6, 14.2, 14.7, 14.8, 5.15, 10.6_
+    - _Requirements: 3.6, 3.7, 4.1, 5.9, 5.10, 5.11, 4.3, 4.5, 5.1, 10.5, 11.5, 12.1, 12.5, 13.5, 13.6, 14.2, 14.7, 14.8, 5.15, 10.6, 15.9, 15.10, 15.11, 15.12_
   - [x] 6.3 Write the property tests
     - **Files:** `test/properties.test.js`
     - Use the generator from the Testing Strategy. Write one `test(...)` per property
@@ -246,10 +257,11 @@ Rules for every task:
 ```mermaid
 flowchart TD
   T11[1.1] --> T21[2.1] & T22[2.2] & T23[2.3] & T24[2.4] & T25[2.5] & T26[2.6] & T27[2.7] & T28[2.8]
+  T24 & T26 --> T29[2.9]
   T21 --> T31[3.1]
   T24 --> T32[3.2]
   T22 --> T33[3.3] & T34[3.4]
-  T31 & T32 & T33 & T34 & T23 & T25 & T26 & T27 & T28 --> T4[4]
+  T31 & T32 & T33 & T34 & T23 & T25 & T26 & T27 & T28 & T29 --> T4[4]
   T4 --> T51[5.1] & T52[5.2] & T53[5.3]
   T51 & T52 & T53 --> T61[6.1] --> T62[6.2] & T63[6.3]
   T62 & T63 --> T71[7.1] --> T8[8]
@@ -260,7 +272,7 @@ flowchart TD
   "waves": [
     { "id": 0, "tasks": ["1.1"] },
     { "id": 1, "tasks": ["2.1", "2.2", "2.3", "2.4", "2.5", "2.6", "2.7", "2.8"] },
-    { "id": 2, "tasks": ["3.1", "3.2", "3.3", "3.4"] },
+    { "id": 2, "tasks": ["2.9", "3.1", "3.2", "3.3", "3.4"] },
     { "id": 3, "tasks": ["4"] },
     { "id": 4, "tasks": ["5.1", "5.2", "5.3"] },
     { "id": 5, "tasks": ["6.1"] },
@@ -276,7 +288,7 @@ flowchart TD
 - There are no optional tasks. Every task is required.
 - The following checks need the real company laptop and are done by the user after task 8. They are not tasks for the agent:
   1. `npm install -g .` in the project folder, then `ktk doctor` shows `git`, `maven` with `(IntelliJ)`, `npm`, `jdks`, `mode` `filter`, `masking` `on` and `ktk on PATH`.
-  2. `ktk install -g kiro`, then a new Kiro session. Ask Kiro to run `git status`. The executed command is `ktk git status`.
+  2. `ktk install -g kiro --terminal`, then restart Kiro. Ask Kiro to run `ktk doctor`: the line `kiro terminal` ends with `(active here)`. Ask Kiro to run `git status`. The executed command contains `ktk git status`.
   3. `ktk mvn test` works in a real Maven project with the company repository.
   4. `ktk find . -name "*.java"` works in a folder that contains `.java` files.
   5. No PowerShell block message appears.

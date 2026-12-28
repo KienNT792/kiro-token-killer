@@ -36,6 +36,10 @@ Columns of the report:
 
 Options: `--mode mask-only`, `--ktk <path of another ktk.js>`, `--work <folder>`, `--out <folder>`, `--print`.
 
+## Terminal test
+
+`bench/terminal` starts Visual Studio Code, on which Kiro is based, with Command Prompt as terminal. It installs the hook and the terminal setting, sends commands as an agent would, and checks that the complete output and the exit code arrive: fast and slow commands, several commands in one line, pipes, and commands in another folder. The workflow `Benchmark` runs it for two versions of the editor. It cannot start Kiro itself, because Kiro needs a login.
+
 ## A/B measurement in Kiro
 
 Ten repair tasks (seven Java, three Angular). Each task runs once in the mode `filter` and once in `mask-only`. Both runs use the same hook and steering files, so only the shortening differs.
