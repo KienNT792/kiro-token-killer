@@ -28,7 +28,7 @@ const usage = () => `usage:
 tasks from ${tasks === builtIn ? 'bench/tasks.js' : LOCAL}: ${tasks.map((t) => t.id).join(' ')}
 modes: ${MODES.join(' ')}`;
 
-const say = (text) => process.stdout.write(`${text}\n`);
+const say = (text) => { process.stdout.write(`${text}\n`); };
 const KTK = path.join(__dirname, '..', 'bin', 'ktk.js');
 // Maven runs through ktk without shortening, because ktk finds the Maven of IntelliJ and the right JDK.
 const run = (command, cwd, quiet) => spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"${command.replace(/^(mvn|gradlew(?:\.bat)?) /, (m, tool) => `"${process.execPath}" "${KTK}" ${tool === 'mvn' ? 'mvn' : 'gradle'} `)}"`], {

@@ -6,6 +6,11 @@
 
 - A command without output, such as `mvn -q -DskipTests compile`, returned nothing at all, so the agent could not tell a success from a lost result. `ktk` now prints `[ktk: ok, exit code 0, no output]`, the exit code of a failure, or `[ktk: no matches]` for a search. This applies to both modes.
 - `node bench\ab.js` uses the Maven of IntelliJ, and works with downloaded zip files when Git cannot reach GitHub.
+- `node bench\ab.js report` printed an error after the report.
+
+### Added
+
+- The A/B measurement accepts tasks from your own repositories, see `bench/README.md`.
 
 ## 1.0.0-rc.2 (2026-12-28)
 

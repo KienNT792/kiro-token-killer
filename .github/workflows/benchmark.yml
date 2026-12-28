@@ -124,7 +124,7 @@ jobs:
           for /d %%d in ("%KTK_AB%\runs\*mask-only*") do set RUN=%%d
           echo module.exports = (a, b) =^> a ^> b;> "%RUN%\src\more.js"
           node bench\ab.js finish 2,5 || exit /b 1
-          node bench\ab.js report
+          node bench\ab.js report || exit /b 1
           git -C "%SHOP%" diff --exit-code || exit /b 1
   terminal:
     runs-on: windows-latest

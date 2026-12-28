@@ -52,6 +52,8 @@ node bench\ab.js verify java-1
 
 Expected: `ok     java-1: exit code 0 without the fault, 1 with it`. When Git cannot reach GitHub, the message names a zip file to download with the browser. `verify` without a task checks all of them. The three Angular tasks also need npm, and `angular-1` needs Chrome. Leave out a task that does not work, in both modes.
 
+To measure with your own repositories instead, see [Tasks from your own repositories](#tasks-from-your-own-repositories).
+
 Then run one task after the other:
 
 ```bat
@@ -85,3 +87,67 @@ Goals for version 1.0.0:
 Ten tasks only show large differences. The report prints a sign test: p below 0.05 needs nine of ten tasks in the same direction. When the credits are not lower, `mask-only` should become the default mode.
 
 `node bench\ab.js verify` proves that each fault is found by its check, and that the check passes without the fault. The files are stored in `%USERPROFILE%\ktk-ab`, or in the folder of the environment variable `KTK_AB`.
+
+### Tasks from your own repositories
+
+Create `%USERPROFILE%\ktk-ab\tasks.json`. It replaces the built-in tasks. Keep this file and the results on your machine, because they contain code of your company.
+
+```json
+[
+  {
+    "id": "order-1",
+    "folder": "D:/projects/order-service",
+    "setup": ["mvn -q -DskipTests test-compile"],
+    "check": "mvn test -Dtest=DiscountServiceTest",
+    "edits": [
+      {
+        "file": "src/main/java/com/acme/order/DiscountService.java",
+        "from": "if (total > LIMIT)",
+        "to": "if (total >= LIMIT)"
+      }
+    ]
+  }
+]
+```
+
+| Key | Meaning |
+|---|---|
+| `folder` | Root folder of a git repository on this machine. It is only read |
+| `setup` | Commands that run once, such as `npm ci`. May be left out |
+| `check` | Command that passes without the fault and fails with it |
+| `edits` | The fault. `from` must occur exactly once in the file |
+| `prompt` | May be left out. The default asks to repair the command in `check` |
+
+- Every run gets a copy of the last commit, with a new git history and without a remote. Files that are not committed are missing.
+- The copy is prepared once, so that all runs use the same commit. Delete `%USERPROFILE%\ktk-ab\cache` to use a newer one.
+- Choose tests that need no database, message broker or other service.
+- Use at least 6 tasks, better 10, with different kinds of faults. With fewer than 6, no result is statistically significant.
+
+Kiro can write the file. Open the repository in Kiro and send this prompt, with the path adapted. Use a session of its own, not one of the measured ones:
+
+```text
+Create the file %USERPROFILE%/ktk-ab/tasks.json with 6 repair tasks for this repository. Do not change any file of the repository.
+
+Format: a JSON list of objects with these keys.
+- "id": short neutral name, such as "task-1"
+- "folder": absolute path of the root folder of this repository, written with /
+- "setup": ["mvn -q -DskipTests test-compile"]
+- "check": "mvn test -Dtest=<one existing test class>"
+- "edits": list of {"file", "from", "to"}, where "file" is relative to the root folder
+
+Rules:
+1. Each task puts one realistic fault into code below src/main. Never edit tests.
+2. "from" is one line or a part of it. It occurs exactly once in the file.
+3. The test class in "check" passes now and fails with the fault. Read the test to be sure.
+4. Choose only unit tests that need no database, message broker, network or container.
+5. Use a different class for each task, and these kinds of faults: wrong comparison, wrong constant, missing null check, wrong field in a mapping, compile error in one file, wrong exception or message.
+6. If the repository has several Maven modules, use "mvn test -pl <module> -am -Dtest=<class> -Dsurefire.failIfNoSpecifiedTests=false".
+```
+
+Then check the tasks. The faults are proven only when every line starts with `ok`:
+
+```bat
+node bench\ab.js verify
+```
+
+Do not read the solution to Kiro, and do not open `tasks.json` in a measured session.
