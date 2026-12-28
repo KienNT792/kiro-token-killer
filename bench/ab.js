@@ -47,6 +47,9 @@ function download(repo, dir) {
     const tar = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
     const r = spawnSync(tar, ['-xf', zip, '--strip-components=1', '-C', dir], { encoding: 'utf8' });
     if (r.status !== 0) throw new Error(`cannot extract ${zip}: ${r.error ? r.error.message : r.stderr}`);
+    // The build of spring-petclinic reads the last commit.
+    git(dir, 'add', '-A');
+    git(dir, 'commit', '-q', '-m', 'Initial commit');
     return;
   }
   try {
