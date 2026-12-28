@@ -6,6 +6,8 @@ const os = require('os');
 const path = require('path');
 const { reportLines, signTest } = require('../bench/ab');
 const { parseTasks, edit, isTest } = require('../bench/local');
+const { mutations, varied, compileFault, javaPairs, angularPairs, angularCheck } = require('../bench/mutate');
+const { projectType } = require('../bench/auto');
 
 test('sign test', () => {
   assert.strictEqual(signTest(5, 5), 1);
@@ -64,4 +66,58 @@ test('an edit changes exactly one place and keeps line ends', () => {
 test('test files are recognized', () => {
   for (const f of ['src/test/java/A.java', 'api/src/test/java/A.java', 'src/app/a.spec.ts', 'src/a.test.jsx', 'tests/x.py', 'app/test_a.py', 'app/a_test.py']) assert.ok(isTest(f), f);
   for (const f of ['src/main/java/TestData.java', 'src/app/a.ts', 'app/latest.py', 'contest/a.py']) assert.ok(!isTest(f), f);
+});
+
+test('faults are placed in code only, and at one place', () => {
+  const source = ['package a;', '/* if (a > b) {', ' if (a == b) */', 'class A {', '  static final int LIMIT = 30;', '  // if (a > b) {', '  boolean more(int a, int b) {', '    log.info("a" + (a > b));',
+    '    while (a != b) a++;', '    if (a > b) {', '      return true;', '    }', '    if (list.isEmpty()) {', '      return true;', '    }', '    return name;', '  }', '  List<A> x = a ? b : c;', '}'].join('\r\n');
+  const list = mutations(source);
+  const last = (s) => s.split('\n').pop().trim();
+  assert.deepStrictEqual(list.map((m) => [m.kind, last(m.from), last(m.to)]), [
+    ['constant', 'static final int LIMIT = 30;', 'static final int LIMIT = 31;'], ['comparison', 'if (a > b) {', 'if (a >= b) {'], ['result', 'return true;', 'return false;'],
+    ['negation', 'if (list.isEmpty()) {', 'if (!list.isEmpty()) {'], ['result', 'return true;', 'return false;'], ['result', 'return name;', 'return null;'],
+  ]);
+  const text = source.replace(/\r\n/g, '\n');
+  for (const m of list) assert.strictEqual(text.split(m.from).length, 2, m.from);
+  assert.deepStrictEqual(varied(list).map((m) => m.kind), ['constant', 'comparison', 'negation', 'result', 'result', 'result']);
+  assert.strictEqual(varied(list, ['constant', 'comparison'])[0].kind, 'negation');
+  assert.deepStrictEqual(compileFault('class A {\n  int f() {\n    return this.total;\n  }\n}'), { kind: 'compile error', from: '    return this.total;', to: '    return this.totla;' });
+});
+
+test('Java tests are paired with their class', () => {
+  const texts = {
+    'api/src/test/java/a/OrderTest.java': 'class OrderTest { @Test void x() {} }', 'api/src/main/java/a/Order.java': '',
+    'src/test/java/a/DbTest.java': '@SpringBootTest class DbTest { @Test void x() {} }', 'src/main/java/a/Db.java': '',
+    'src/test/java/a/ItTest.java': 'class ItTest extends Base { @Test void x() {} }', 'src/main/java/a/It.java': '',
+    'src/test/java/b/SameTest.java': 'class SameTest { @Test void x() {} }', 'src/main/java/b/Same.java': '',
+    'src/test/java/c/SameTest.java': 'class SameTest { @Test void x() {} }',
+    'src/test/java/a/AloneTest.java': 'class AloneTest { @Test void x() {} }',
+  };
+  const pairs = (build) => javaPairs(Object.keys(texts), (f) => texts[f], build);
+  assert.deepStrictEqual(pairs('maven').map((p) => [p.main, p.check]), [['api/src/main/java/a/Order.java', 'mvn test -pl api -am -DfailIfNoTests=false -Dsurefire.failIfNoSpecifiedTests=false -Dtest=OrderTest']]);
+  assert.strictEqual(pairs('gradle')[0].check, 'gradlew :api:test --tests *OrderTest');
+});
+
+test('the test runner of an Angular workspace is recognized', () => {
+  const spec = 'src/app/a.spec.ts';
+  const workspace = (builder, options) => ({ projects: { shop: { root: '', sourceRoot: 'src', architect: { test: { builder, options } } } } });
+  const karma = '@angular-devkit/build-angular:karma';
+  assert.strictEqual(angularCheck({}, { jest: {} }, false)(spec), `npx jest ${spec}`);
+  assert.strictEqual(angularCheck({}, {}, true)(spec), `npx jest ${spec}`);
+  assert.strictEqual(angularCheck(workspace(karma), {}, false)(spec), `npx ng test --watch=false --browsers=ChromeHeadless --include=${spec}`);
+  assert.strictEqual(angularCheck(workspace('@angular/build:unit-test'), { devDependencies: { vitest: '4' } }, false)(spec), `npx ng test --watch=false --include=${spec}`);
+  const two = { projects: { ...workspace(karma).projects, lib: { root: 'libs/lib', architect: { test: { builder: karma } } } } };
+  assert.match(angularCheck(two, {}, false)('libs/lib/src/b.spec.ts'), /^npx ng test lib --watch=false/);
+  assert.strictEqual(angularCheck({ projects: {} }, {}, false)(spec), null);
+  assert.deepStrictEqual(angularPairs([spec, 'src/app/a.ts', 'src/app/b.spec.ts'], () => '', () => 'x').map((p) => p.main), ['src/app/a.ts']);
+});
+
+test('the project type decides how a copy is prepared', () => {
+  const dir = tmp();
+  assert.strictEqual(projectType(dir), null);
+  fs.writeFileSync(path.join(dir, 'angular.json'), '{}');
+  fs.writeFileSync(path.join(dir, 'package-lock.json'), '{}');
+  assert.match(projectType(dir).setups[0][0], /^npm ci/);
+  fs.writeFileSync(path.join(dir, 'pom.xml'), '');
+  assert.strictEqual(projectType(dir).build, 'maven');
 });

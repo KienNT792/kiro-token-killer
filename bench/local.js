@@ -7,6 +7,12 @@ const path = require('path');
 
 const promptFor = (check) => `"${check}" fails. Find the cause, fix the main code and prove it with that command. Do not change tests, and do not change anything unrelated.`;
 
+// Name of the prepared copy.
+function repoKey(folder, setup) {
+  const full = path.resolve(folder);
+  return `${path.basename(full)}-${crypto.createHash('sha256').update(JSON.stringify([full, setup])).digest('hex').slice(0, 8)}`;
+}
+
 function parseTasks(text, file) {
   let list;
   try {
@@ -33,8 +39,7 @@ function parseTasks(text, file) {
       return [e.file, e.from, e.to];
     });
     // Tasks with the same folder and setup share one prepared copy. It keeps its commit until the cache is deleted.
-    const key = crypto.createHash('sha256').update(JSON.stringify([path.resolve(t.folder), setup])).digest('hex').slice(0, 8);
-    return { id: t.id, repo: `${path.basename(path.resolve(t.folder))}-${key}`, folder: path.resolve(t.folder), setup, edits, check: t.check, prompt: isText(t.prompt) ? t.prompt : promptFor(t.check) };
+    return { id: t.id, repo: repoKey(t.folder, setup), folder: path.resolve(t.folder), setup, edits, check: t.check, prompt: isText(t.prompt) ? t.prompt : promptFor(t.check) };
   });
 }
 
@@ -52,4 +57,4 @@ function edit(full, name, from, to, unique = true) {
 
 const isTest = (file) => /(^|\/)(src\/test|tests?|__tests__)\/|\.(spec|test)\.[cm]?[jt]sx?$|(^|\/)(test_[^/]*|[^/]*_test)\.py$/.test(file);
 
-module.exports = { parseTasks, edit, isTest };
+module.exports = { parseTasks, repoKey, edit, isTest };

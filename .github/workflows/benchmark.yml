@@ -145,3 +145,15 @@ jobs:
           findstr /b /c:"RESULT" /c:"ok " /c:"DEFECT" /c:"the terminal" /c:"changed" /c:"wrote" /c:"no result" /c:"ktk:" log.txt
           findstr /c:" complete" log.txt
           exit /b %RESULT%
+
+  auto:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 20
+      - name: One command creates the tasks and leads through the runs
+        shell: cmd
+        run: node bench\auto-check.js

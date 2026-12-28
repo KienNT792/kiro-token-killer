@@ -20,6 +20,7 @@ const MODES = ['filter', 'mask-only'];
 const LOCAL = path.join(ROOT, 'tasks.json');
 let tasks = builtIn;
 const usage = () => `usage:
+  node bench/ab.js auto [repository ...]         create tasks from your repositories and lead through all runs
   node bench/ab.js plan                          order of all runs
   node bench/ab.js start <task> <mode>           prepare a folder and print the prompt
   node bench/ab.js finish <credits>              check the result and store it
@@ -31,8 +32,10 @@ modes: ${MODES.join(' ')}`;
 const say = (text) => { process.stdout.write(`${text}\n`); };
 const KTK = path.join(__dirname, '..', 'bin', 'ktk.js');
 // Maven runs through ktk without shortening, because ktk finds the Maven of IntelliJ and the right JDK.
-const run = (command, cwd, quiet) => spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"${command.replace(/^(mvn|gradlew(?:\.bat)?) /, (m, tool) => `"${process.execPath}" "${KTK}" ${tool === 'mvn' ? 'mvn' : 'gradle'} `)}"`], {
-  cwd, windowsVerbatimArguments: true, stdio: quiet ? 'ignore' : 'inherit', timeout: 20 * 60 * 1000, env: { ...process.env, KTK_DISABLED: '1' },
+const viaKtk = (command) => command.replace(/^(mvn|gradlew(?:\.bat)?) /, (m, tool) => `"${process.execPath}" "${KTK}" ${tool === 'mvn' ? 'mvn' : 'gradle'} `);
+const ENV = { ...process.env, KTK_DISABLED: '1' };
+const run = (command, cwd, quiet) => spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"${viaKtk(command)}"`], {
+  cwd, windowsVerbatimArguments: true, stdio: quiet ? 'ignore' : 'inherit', timeout: 20 * 60 * 1000, env: ENV,
 }).status;
 const git = (cwd, ...args) => {
   const r = spawnSync('git', ['-c', 'core.longpaths=true', '-c', 'core.quotepath=false', '-c', 'core.autocrlf=false', '-c', 'user.name=bench', '-c', 'user.email=bench@example.com', ...args], {
@@ -41,7 +44,15 @@ const git = (cwd, ...args) => {
   if (r.status !== 0) throw new Error(`git ${args[0]} failed: ${r.error ? r.error.message : r.stderr}`);
   return r.stdout.trimEnd(); // a leading space belongs to "git status --porcelain"
 };
+const dropLast = () => fs.writeFileSync(RESULTS, results().slice(0, -1).map((r) => `${JSON.stringify(r)}\n`).join(''));
 const results = () => { try { return fs.readFileSync(RESULTS, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
+
+// robocopy is much faster than Node with the many small files of node_modules. Its exit codes below 8 mean success.
+function copy(from, to) {
+  if (process.platform !== 'win32') { fs.cpSync(from, to, { recursive: true }); return; }
+  const r = spawnSync('robocopy', [from, to, '/E', '/MT:16', '/R:1', '/W:1', '/NFL', '/NDL', '/NJH', '/NJS', '/NP'], { encoding: 'utf8' });
+  if (r.error || r.status >= 8) throw new Error(`cannot copy ${from}: ${r.error ? r.error.message : r.stdout}`);
+}
 
 // Downloads the project with Git, or takes the archive that was downloaded with a browser.
 function download(repo, dir) {
@@ -75,6 +86,9 @@ function cache(task) {
   // Only committed files, and nothing in the original folder changes.
   if (task.folder) git(ROOT, 'clone', '-q', '--no-hardlinks', task.folder, dir);
   else { git(dir, 'init', '-q'); download(repo, dir); }
+  // The Java version chosen for ktk in this repository also counts in the copy.
+  const settings = task.folder && path.join(task.folder, '.ktk.json');
+  if (settings && fs.existsSync(settings)) fs.copyFileSync(settings, path.join(dir, '.ktk.json'));
   for (const command of repo.setup.filter((c) => task.folder || !c.startsWith('gradlew'))) if (run(command, dir) !== 0) throw new Error(`setup failed: ${command}\nin ${dir}`);
   fs.writeFileSync(path.join(dir, '.git', 'ready'), '');
   return dir;
@@ -88,21 +102,23 @@ function inject(task, dir) {
 
 const find = (id) => { const task = tasks.find((t) => t.id === id); if (!task) throw new Error(usage()); return task; };
 
-function start(id, mode) {
+function start(id, mode, quiet) {
   const task = find(id);
   if (!MODES.includes(mode)) throw new Error(usage());
   const dir = path.join(ROOT, 'runs', `${id}-${mode}-${Date.now()}`);
-  fs.cpSync(cache(task), dir, { recursive: true });
+  copy(cache(task), dir);
   inject(task, dir);
   // A new history with one commit, so that "git diff" does not reveal the fault.
   fs.rmSync(path.join(dir, '.git'), { recursive: true, force: true });
   git(dir, 'init', '-q');
+  fs.appendFileSync(path.join(dir, '.git', 'info', 'exclude'), '.ktk.json\n');
+  const settings = path.join(dir, '.ktk.json');
+  fs.writeFileSync(settings, `${JSON.stringify({ ...(fs.existsSync(settings) ? JSON.parse(fs.readFileSync(settings, 'utf8')) : {}), mode })}\n`);
   git(dir, 'add', '-A');
   git(dir, 'commit', '-q', '-m', 'Initial commit');
-  fs.writeFileSync(path.join(dir, '.ktk.json'), `${JSON.stringify({ mode })}\n`);
-  fs.appendFileSync(path.join(dir, '.git', 'info', 'exclude'), '.ktk.json\n');
   fs.writeFileSync(CURRENT, JSON.stringify({ id, mode, dir, start: Date.now() }));
-  say(`\nFolder: ${dir}\n\n1. Open this folder in Kiro and start a new session.\n2. Use the same model and settings in every run.\n3. Send exactly this prompt and nothing else:\n\n${task.prompt}\n\n4. When Kiro stops, read "Est. Credits Used" below the answer, and run: node bench/ab.js finish <credits>`);
+  if (!quiet) say(`\nFolder: ${dir}\n\n1. Open this folder in Kiro and start a new session.\n2. Use the same model and settings in every run.\n3. Send exactly this prompt and nothing else:\n\n${task.prompt}\n\n4. When Kiro stops, read "Est. Credits Used" below the answer, and run: node bench/ab.js finish <credits>`);
+  return { dir, prompt: task.prompt };
 }
 
 function finish(credits) {
@@ -126,6 +142,7 @@ function finish(credits) {
   if (testsChanged.length) say(`counted as failed, because tests were changed: ${testsChanged.join(', ')}`);
   if (tools.length === 0) say('warning: no command passed through ktk; is the hook installed ("ktk doctor")?');
   if (tools.some((r) => r.mode !== mode)) say('warning: ktk used another mode; repeat this run');
+  return result;
 }
 
 const median = (list) => { const s = [...list].sort((a, b) => a - b); const m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
@@ -168,12 +185,11 @@ function reportLines(all) {
   ];
 }
 
+// Alternating order, so that neither mode always comes second.
+const order = () => tasks.flatMap((t, i) => (i % 2 ? [...MODES].reverse() : MODES).map((m) => [t.id, m]));
+
 function plan() {
-  // Alternating order, so that neither mode always comes second.
-  tasks.forEach((t, i) => (i % 2 ? [...MODES].reverse() : MODES).forEach((m) => {
-    const done = results().some((r) => r.id === t.id && r.mode === m);
-    say(`${done ? 'done' : '    '}  node bench/ab.js start ${t.id} ${m}`);
-  }));
+  for (const [id, m] of order()) say(`${results().some((r) => r.id === id && r.mode === m) ? 'done' : '    '}  node bench/ab.js start ${id} ${m}`);
 }
 
 function verify(id) {
@@ -181,7 +197,7 @@ function verify(id) {
   for (const task of id ? [find(id)] : tasks) {
     const dir = path.join(ROOT, 'verify');
     fs.rmSync(dir, { recursive: true, force: true });
-    fs.cpSync(cache(task), dir, { recursive: true });
+    copy(cache(task), dir);
     const before = run(task.check, dir, true);
     inject(task, dir);
     const after = run(task.check, dir, true);
@@ -195,15 +211,18 @@ function verify(id) {
 }
 
 function main([command, ...args]) {
-  if (fs.existsSync(LOCAL)) tasks = parseTasks(fs.readFileSync(LOCAL, 'utf8'), LOCAL);
+  const load = () => { if (fs.existsSync(LOCAL)) tasks = parseTasks(fs.readFileSync(LOCAL, 'utf8'), LOCAL); };
+  load();
+  const report = () => reportLines(results()).join('\n');
+  if (command === 'auto') return require('./auto').auto(args, { ROOT, LOCAL, MODES, env: ENV, say, git, command: viaKtk, cache, copy, edit, start, results, order, report, load, finish, dropLast });
   if (command === 'plan') return plan();
-  if (command === 'start' && args.length === 2) return start(...args);
-  if (command === 'finish' && args.length === 1) return finish(Number(args[0].replace(',', '.')));
-  if (command === 'report') return say(reportLines(results()).join('\n'));
+  if (command === 'start' && args.length === 2) { start(...args); return 0; }
+  if (command === 'finish' && args.length === 1) { finish(Number(args[0].replace(',', '.'))); return 0; }
+  if (command === 'report') return say(report());
   if (command === 'verify') return verify(args[0]);
   throw new Error(usage());
 }
 if (require.main === module) {
-  try { process.exitCode = main(process.argv.slice(2)) || 0; } catch (e) { process.stderr.write(`${e.message}\n`); process.exitCode = 1; }
+  Promise.resolve().then(() => main(process.argv.slice(2))).then((code) => { process.exitCode = code || 0; }, (e) => { process.stderr.write(`${e.message}\n`); process.exitCode = 1; });
 }
 module.exports = { reportLines, signTest };
