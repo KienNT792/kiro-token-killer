@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert');
-const { compose } = require('../src/run');
+const { compose, outcome } = require('../src/run');
 
 const many = (line) => Array.from({ length: 200 }, () => line).join('\n');
 
@@ -41,4 +41,19 @@ test('compose saves only what the last line names', () => {
   compose(`${many('PASS aaaa')}\nboom\n`, 0, 'jsTest', [], save);
   compose('PASS a\nboom\n', 1, 'jsTest', [], save);
   assert.deepStrictEqual(calls, [[null, true]]);
+});
+
+test('outcome names the end of a command without output', () => {
+  assert.strictEqual(outcome('mvn', ['-q', '-DskipTests', 'compile'], 0, ''), '[ktk: ok, exit code 0, no output]');
+  assert.strictEqual(outcome('git', ['diff', '--quiet'], 1, ''), '[ktk: exit code 1, no output]');
+  for (const name of ['grep', 'findstr', 'rg']) assert.strictEqual(outcome(name, ['x'], 1, ''), '[ktk: no matches]');
+  assert.strictEqual(outcome('grep', ['x'], 2, ''), '[ktk: exit code 2, no output]');
+});
+test('outcome of a quiet Maven build that prints something else', () => {
+  const warning = 'WARNING: A terminally deprecated method in sun.misc.Unsafe has been called';
+  assert.strictEqual(outcome('mvn', ['-q', 'compile'], 0, warning), '[ktk: exit code 0]');
+  assert.strictEqual(outcome('mvn', ['compile'], 0, '[INFO] BUILD SUCCESS'), '');
+  assert.strictEqual(outcome('mvn', ['-q', 'compile'], 1, '[ERROR] x'), '');
+  assert.strictEqual(outcome('mvn', ['-q', 'help:evaluate', '-Dexpression=x'], 0, '1.0'), '');
+  assert.strictEqual(outcome('git', ['log', '-q'], 0, 'x'), '');
 });

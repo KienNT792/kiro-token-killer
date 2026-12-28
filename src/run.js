@@ -2,7 +2,7 @@
 const crypto = require('crypto');
 const path = require('path');
 const { clean, toLines } = require('./text');
-const { FILTERS } = require('./filters');
+const { FILTERS, LIFECYCLE } = require('./filters');
 const { launch, Collector } = require('./spawn');
 const { loadConfig, which, isFile } = require('./context');
 const { createTools } = require('./tools');
@@ -49,10 +49,21 @@ function compose(raw, code, filterName, args, save) {
   return `${res.text}\n${hint(save(res.truncated ? res.full : null, res.isTree, noiseRemoved), res, noiseRemoved)}`;
 }
 
+// Without any text, the agent cannot tell a success from a lost result. Exit codes only, no opinion about them.
+function outcome(name, args, code, text) {
+  if (text) {
+    // "mvn -q" prints no BUILD SUCCESS, but the JVM or a plugin can still print something.
+    const quiet = name === 'mvn' && args.some((a) => /^(-q|--quiet)$/.test(a)) && args.some((a) => LIFECYCLE.test(a));
+    return quiet && code === 0 && !/BUILD SUCCESS/.test(text) ? '[ktk: exit code 0]' : '';
+  }
+  if (code === 1 && ['grep', 'findstr', 'rg'].includes(name)) return '[ktk: no matches]';
+  return code === 0 ? '[ktk: ok, exit code 0, no output]' : `[ktk: exit code ${code}, no output]`;
+}
+
 const SLOW = '[ktk: still running. In this terminal Kiro stops reading after one second, so the result can be missing. Do not repeat the command. Tell the user to run "ktk doctor"]';
 const GRACE = 1000; // milliseconds without output after the tool has ended
 
-// Resolves to { code, buffer }. Never rejects. In live mode the output is masked and printed line by line.
+// Resolves to { code, buffer, silent }. Never rejects. In live mode the output is masked and printed line by line.
 function execute(spec, ctx, masker) {
   return new Promise((resolve) => {
     const collector = new Collector();
@@ -66,6 +77,7 @@ function execute(spec, ctx, masker) {
     });
     let done = false;
     let lastData = 0;
+    let silent = true;
     let timer = null;
     // Better than an empty result: the agent learns that the command works.
     const slow = !spec.live && losesOutput(ctx.env, process.stdout.isTTY) && setTimeout(() => process.stdout.write(`${SLOW}\n`), 700);
@@ -76,10 +88,10 @@ function execute(spec, ctx, masker) {
       clearTimeout(timer); // a waiting timer would delay the end of ktk
       for (const l of live) l.end();
       if (notice(counts)) process.stdout.write(`${notice(counts)}\n`);
-      resolve({ code, buffer: collector.toBuffer() });
+      resolve({ code, buffer: collector.toBuffer(), silent });
     };
-    child.stdout.on('data', (d) => { lastData = Date.now(); (live[0] || collector).add(d); });
-    child.stderr.on('data', (d) => { lastData = Date.now(); (live[1] || collector).add(d); });
+    child.stdout.on('data', (d) => { silent = false; lastData = Date.now(); (live[0] || collector).add(d); });
+    child.stderr.on('data', (d) => { silent = false; lastData = Date.now(); (live[1] || collector).add(d); });
     child.on('error', (e) => { process.stderr.write(`ktk: ${masker.mask(e.message)}\n`); end(127); });
     child.on('close', (code) => end(code === null ? 1 : code));
     // A background process such as the Gradle daemon can keep the pipes open after the tool has ended.
@@ -111,8 +123,8 @@ async function run(name, args, ctx) {
     const res = native[name](ctx.cwd, args, masker.mask, maskOnly);
     let text = masker.mask(res.text);
     if (res.truncated) text += `\n${hint(saveOutput(ctx, { lines: res.full.map(masker.mask), isTree: true, raw: null }), res, false)}`;
-    text = withNotice(text);
-    if (text) process.stdout.write(`${text}\n`);
+    text = withNotice(text) || outcome(name, args, res.code, '');
+    process.stdout.write(`${text}\n`);
     recordStats(ctx, { t: Date.now(), cmd: name, rawBytes: res.rawBytes, outBytes: Buffer.byteLength(text), key, cut: Boolean(res.truncated), mode: cfg.mode });
     return res.code;
   }
@@ -124,8 +136,10 @@ async function run(name, args, ctx) {
   const output = masker.mask(clean(buffer.toString('utf8')));
   let cut = false;
   const save = (lines, isTree, wantsRaw) => { cut = true; return saveOutput(ctx, { lines, isTree, raw: wantsRaw ? Buffer.from(output) : null }); };
-  const text = withNotice(maskOnly ? output.trimEnd() : compose(output, code, spec.filter, spec.args, save));
-  if (text) process.stdout.write(`${text}\n`);
+  const shown = withNotice(maskOnly ? output.trimEnd() : compose(output, code, spec.filter, spec.args, save));
+  // At the top, because the last line names the saved output.
+  const text = [outcome(name, args, code, shown.trim()), shown].filter(Boolean).join('\n');
+  process.stdout.write(`${text}\n`);
   recordStats(ctx, { t: Date.now(), cmd: name, rawBytes: buffer.length, outBytes: Buffer.byteLength(text), key, cut, mode: cfg.mode });
   return code;
 }
@@ -136,7 +150,10 @@ async function raw(args, ctx) {
   const exe = /[\\/]/.test(args[0]) && isFile(file) ? file : which(ctx, args[0].replace(/\.(exe|cmd|bat)$/i, ''));
   if (!exe) throw new Error(`${args[0]} not found on PATH; run commands of cmd.exe, such as echo or set, without ktk`);
   recordStats(ctx, { t: Date.now(), cmd: 'raw', rawBytes: 0, outBytes: 0, key: runKey(ctx, args[0], args.slice(1)) });
-  return (await execute({ exe, args: args.slice(1), live: true }, ctx, createMasker(ctx))).code;
+  const { code, silent } = await execute({ exe, args: args.slice(1), live: true }, ctx, createMasker(ctx));
+  // To stderr, so that a file that receives the output stays unchanged.
+  if (silent && code !== 127) process.stderr.write(`${outcome(args[0], [], code, '')}\n`);
+  return code;
 }
 // "ktk show <id> [raw] [<from>-<to>]": prints a range of a saved output.
 function show(args, ctx) {
@@ -167,4 +184,4 @@ function show(args, ctx) {
   recordStats(ctx, { t: Date.now(), cmd: 'show', rawBytes: 0, outBytes: Buffer.byteLength(text) });
   return 0;
 }
-module.exports = { run, raw, show, compose, execute };
+module.exports = { run, raw, show, compose, outcome, execute };

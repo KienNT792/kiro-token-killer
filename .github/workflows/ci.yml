@@ -71,4 +71,9 @@ jobs:
           findstr /c:"cannot find symbol" out.txt || exit /b 1
           findstr /c:"class Foo" out.txt || exit /b 1
           findstr /c:"Downloading" out.txt && exit /b 1
+          rem A quiet build prints nothing, so ktk must report the success
+          echo class A { }> src\main\java\A.java
+          call ktk mvn -q -DskipTests compile > quiet.txt || exit /b 1
+          type quiet.txt
+          findstr /c:"exit code 0" quiet.txt || exit /b 1
           exit /b 0

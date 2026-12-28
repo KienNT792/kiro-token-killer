@@ -406,4 +406,4 @@ const FILTERS = {
   jsTest, pytest, pip, content, maven, gradle, gitStatus, gitLog, gitDiff, search,
   paths: (raw, args) => paths(raw, args, toLines),
 };
-module.exports = { FILTERS };
+module.exports = { FILTERS, LIFECYCLE };

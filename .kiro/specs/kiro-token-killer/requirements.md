@@ -2,7 +2,7 @@
 
 ## Introduction
 
-Version of this specification: 1.0.0-rc.2.
+Version of this specification: 1.0.0-rc.3.
 
 Kiro Token Killer (`ktk`) is a command line tool for Windows. It runs a developer command, shortens the output before Kiro reads it, keeps the exit code, and saves the full output when information was removed. A Kiro `PreToolUse` hook changes supported commands to their `ktk` form, for example `mvn test` becomes `ktk mvn test`.
 
@@ -126,6 +126,8 @@ Kiro CLI, Claude Code, Git Bash syntax, macOS, Linux, pnpm, yarn, docker, kubect
 13. WHEN the same content is saved again, THE Runner SHALL keep one copy and its id.
 14. WHEN the output has at most 1500 characters, or the Filter makes it less than 20 percent shorter, THE Runner SHALL print it unfiltered, unless it has more than 400 lines or a line with more than 2000 characters. This does not apply to `git status` and `git log`.
 15. WHEN a tool has ended and a background process keeps its output open, THE Runner SHALL continue after one second without output.
+16. WHEN a tool command printed nothing, THE Runner SHALL print one line with its outcome: `[ktk: ok, exit code 0, no output]`, `[ktk: no matches]` for exit code 1 of `grep`, `findstr` or `rg`, otherwise `[ktk: exit code <n>, no output]`. `ktk raw` prints this line to stderr. Other commands in Live mode print no such line.
+17. WHEN `mvn` with `-q` and a lifecycle phase succeeds and its output does not contain `BUILD SUCCESS`, THE Runner SHALL print `[ktk: exit code 0]` above the output.
 
 ### Requirement 6: Java builds
 

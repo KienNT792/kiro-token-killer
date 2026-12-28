@@ -228,3 +228,21 @@ test('the commands of the hook work in cmd.exe', windows, () => {
   assert.match(several.stdout, /found it/);
   assert.strictEqual(several.status, 6);
 });
+
+test('commands without output report how they ended', windows, () => {
+  const maven = tmp();
+  const dataDir = tmp();
+  fs.mkdirSync(path.join(maven, 'bin'));
+  fs.writeFileSync(path.join(maven, 'bin', 'mvn.cmd'), '@if "%WARN%"=="1" echo WARNING: deprecated\r\n@exit /b 0\r\n');
+  fs.writeFileSync(path.join(dataDir, 'config.json'), JSON.stringify({ maven: { home: maven } }));
+  const mvn = (env) => ktk(['mvn', '-q', '-DskipTests', 'compile'], { env: { KTK_HOME: dataDir, ...env } });
+  assert.strictEqual(mvn({}).stdout, '[ktk: ok, exit code 0, no output]\n');
+  assert.match(mvn({ WARN: '1' }).stdout, /^\[ktk: exit code 0\]\nWARNING: deprecated/);
+  fs.writeFileSync(path.join(dataDir, 'config.json'), JSON.stringify({ mode: 'mask-only', maven: { home: maven } }));
+  assert.strictEqual(mvn({}).stdout, '[ktk: ok, exit code 0, no output]\n');
+  const none = ktk(['grep', '-rn', 'zz-not-here', '.'], { env: { KTK_HOME: tmp() } });
+  assert.deepStrictEqual([none.status, none.stdout], [1, '[ktk: no matches]\n']);
+  // The output of "ktk raw" stays unchanged, for example in a file.
+  const raw = ktk(['raw', 'node', '-e', 'process.exit(4)']);
+  assert.deepStrictEqual([raw.status, raw.stdout, raw.stderr], [4, '', '[ktk: exit code 4, no output]\n']);
+});

@@ -1,4 +1,4 @@
-# Testing 1.0.0-rc.2
+# Testing 1.0.0-rc.3
 
 A release candidate has all features of the final version. It becomes 1.0.0 when the open points below are confirmed on a real work machine.
 

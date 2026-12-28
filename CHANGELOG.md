@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.0-rc.3 (2026-12-28)
+
+### Fixed
+
+- A command without output, such as `mvn -q -DskipTests compile`, returned nothing at all, so the agent could not tell a success from a lost result. `ktk` now prints `[ktk: ok, exit code 0, no output]`, the exit code of a failure, or `[ktk: no matches]` for a search. This applies to both modes.
+- `node bench\ab.js` uses the Maven of IntelliJ, and works with downloaded zip files when Git cannot reach GitHub.
+
 ## 1.0.0-rc.2 (2026-12-28)
 
 Fixes the first test on a company laptop with Kiro IDE and Command Prompt.

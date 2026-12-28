@@ -194,8 +194,13 @@ Rules for every task:
     - Create `test/evidence.test.js` with `compose` and logs of more than 300 noise lines around one error. For a Maven compile error, a Maven assertion, a Gradle compile error, a Jest diff, a pytest assertion and an Angular template error, every fact needed to fix it is in the output
     - Test there: a diff of 390 added lines and a search with 350 matches lose nothing. A diff of 619 lines ends its first page at line 500 and names the files on the next page
     - Test there: 60 Maven tests with the same error print it once and name all tests. 40 tests with different errors print 10 errors and list the other 30
+    - Test `outcome(name, args, code, text)`:
+      - `mvn`, `['-q', '-DskipTests', 'compile']`, 0, `''` gives `[ktk: ok, exit code 0, no output]`
+      - `git`, `['diff', '--quiet']`, 1, `''` gives `[ktk: exit code 1, no output]`
+      - `grep`, `['x']`, 1, `''` gives `[ktk: no matches]`, with exit code 2 it gives `[ktk: exit code 2, no output]`
+      - `mvn`, `['-q', 'compile']`, 0, `WARNING: x` gives `[ktk: exit code 0]`. With exit code 1, without `-q`, or with `help:evaluate` instead of `compile` it gives `''`
     - **Done when:** `node --test test/run.test.js test/evidence.test.js`
-    - _Requirements: 5.1, 5.2, 5.3, 5.4, 5.5, 5.7, 5.14, 6.11, 6.12, 10.5, 12.2, 12.3, 12.6_
+    - _Requirements: 5.1, 5.2, 5.3, 5.4, 5.5, 5.7, 5.14, 5.16, 5.17, 6.11, 6.12, 10.5, 12.2, 12.3, 12.6_
   - [x] 6.2 Implement `src/cli.js`
     - **Files:** `src/cli.js`, `test/cli.test.js`
     - Follow the command table. Copy the help text exactly
@@ -216,6 +221,7 @@ Rules for every task:
     - Test masking of a batch file that prints `error: password=demo-7 phone=0901234567` and exits with 3, of `raw node -e ...` that prints a password to stdout and a phone number to stderr, and of `git diff --cached`
     - Test `install -g kiro --terminal` with `APPDATA` set to a temp folder whose `Kiro\User\settings.json` contains `{"terminal.integrated.defaultProfile.windows":"Command Prompt"}`: the file gets the setting. The hook then turns `node a.js` with a `cwd` into a line that starts with `ktk mark & cd /d`, without `cwd` in the tool input. `uninstall -g kiro` restores the original text of the file
     - Test that `ktk npx jest` starts the same tool as `ktk jest`, and that a command without a filter runs like `ktk raw`
+    - Test a `mvn.cmd` that prints nothing, with its folder as `maven.home` in `config.json`: `mvn -q -DskipTests compile` prints `[ktk: ok, exit code 0, no output]`, also in the mode `mask-only`. `raw node -e "process.exit(4)"` prints nothing to stdout and `[ktk: exit code 4, no output]` to stderr
     - Test `rewrite "mvn test"` prints `ktk mvn test`, and `rewrite dir` prints `(unchanged)`
     - **Done when:** `node --test test/cli.test.js`
     - _Requirements: 3.6, 3.7, 4.1, 5.9, 5.10, 5.11, 4.3, 4.5, 5.1, 10.5, 11.5, 12.1, 12.5, 13.5, 13.6, 14.2, 14.7, 14.8, 5.15, 10.6, 15.9, 15.10, 15.11, 15.12_
