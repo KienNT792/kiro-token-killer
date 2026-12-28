@@ -141,7 +141,8 @@ Rules:
 3. The test class in "check" passes now and fails with the fault. Read the test to be sure.
 4. Choose only unit tests that need no database, message broker, network or container.
 5. Use a different class for each task, and these kinds of faults: wrong comparison, wrong constant, missing null check, wrong field in a mapping, compile error in one file, wrong exception or message.
-6. If the repository has several Maven modules, use "mvn test -pl <module> -am -Dtest=<class> -Dsurefire.failIfNoSpecifiedTests=false".
+6. If you cannot write to that folder, print the complete JSON in the chat instead.
+7. If the repository has several Maven modules, use "mvn test -pl <module> -am -Dtest=<class> -Dsurefire.failIfNoSpecifiedTests=false".
 ```
 
 Then check the tasks. The faults are proven only when every line starts with `ok`:
