@@ -10,7 +10,7 @@
 
 ### Added
 
-- The A/B measurement accepts tasks from your own repositories, see `bench/README.md`.
+- `node bench\ab.js auto` measures with your own Java and Angular repositories. It only needs their paths: it creates the tasks, opens Kiro and leads through all runs, see `bench/README.md`.
 
 ## 1.0.0-rc.2 (2026-12-28)
 

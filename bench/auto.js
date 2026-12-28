@@ -50,7 +50,7 @@ async function auto(args, ab) {
   const prompt = createPrompt();
 
   let lastOutput = '';
-  const reason = () => lastOutput.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').split(/\r?\n/).filter((l) => l.trim()).slice(-8).map((l) => `      ${l.slice(0, 200)}`).join('\n');
+  const reason = () => lastOutput.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').split(/\r?\n/).filter((l) => l.trim() && !/^\[ERROR\]\s*$|full stack trace|Re-run Maven|For more information about|\[Help 1\] http|After correcting the problems|mvn <args>/.test(l)).slice(-8).map((l) => `      ${l.slice(0, 200)}`).join('\n');
 
   // Ends the whole process tree, because a fault can make a test hang.
   const check = (command, cwd) => new Promise((resolve) => {

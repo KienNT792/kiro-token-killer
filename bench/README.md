@@ -42,6 +42,34 @@ Options: `--mode mask-only`, `--ktk <path of another ktk.js>`, `--work <folder>`
 
 ## A/B measurement in Kiro
 
+### Automatic, with your own repositories
+
+```bat
+node bench\ab.js auto
+```
+
+The script asks for the path of one Java and one Angular repository. The paths can also be given in the command: `node bench\ab.js auto D:\projects\order-service D:\projects\shop-ui`. It then does everything except the two steps that only work in the window of Kiro:
+
+| Step | Who |
+|---|---|
+| Copy the last commit of the current branch, install the dependencies | script |
+| Find suitable tests, put a fault into the code, prove that the test finds it | script |
+| Open the folder in Kiro, copy the prompt to the clipboard | script |
+| Paste the prompt into a new session, wait until Kiro has finished | you |
+| Enter the number at `Est. Credits Used` | you |
+| Check the repair, store the result, prepare the next run, print the report | script |
+
+- **Branches:** the repository can be on any branch. The script uses its last commit and changes nothing in the repository. Uncommitted files are left out.
+- **`env.local`:** is not copied when Git ignores it, because it can contain passwords. Tests that need a Spring context, a database, a broker or `env.local` are skipped. Unit tests with mocks remain.
+- **Java 8, 17 and 21:** `ktk` selects the JDK from `pom.xml`. If it finds the wrong one, put `{"java": "17"}` into `.ktk.json` of the repository.
+- **Angular:** the tests run with Jest, Vitest or Karma, depending on the workspace, and with the Node version of the Command Prompt. When there are too few suitable tests, the script uses compile errors.
+- After two runs the script shows how many credits all runs need, and asks whether to continue. Answer `q` to stop at any time. The same command continues later.
+- To start again with other repositories, delete the folder `%USERPROFILE%\ktk-ab`.
+
+The rules for a fair comparison below also apply here. The following sections describe the single steps.
+
+### Single steps, with public repositories
+
 Ten repair tasks (seven Java, three Angular). Each task runs once in the mode `filter` and once in `mask-only`. Both runs use the same hook and steering files, so only the shortening differs.
 
 The commands run in Command Prompt, in the folder of `ktk`. The tasks need a JDK 17 or later, and access to the repositories of Maven and npm. The Maven of IntelliJ is enough. First check that the tasks work on this machine:
